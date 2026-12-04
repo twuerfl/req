@@ -38,7 +38,10 @@ fn test_list_requirements_sorted_by_id() {
     let ids: Vec<&str> = reqs.iter().map(|r| r.id.as_str()).collect();
     let mut expected = ids.clone();
     expected.sort();
-    assert_eq!(ids, expected, "list_requirements must return IDs in lexicographic order");
+    assert_eq!(
+        ids, expected,
+        "list_requirements must return IDs in lexicographic order"
+    );
 }
 
 /// TC-0039-02: export "json" is byte-identical across two calls
@@ -54,7 +57,10 @@ fn test_export_json_is_deterministic() {
 
     let out1 = engine.export("json", None).unwrap();
     let out2 = engine.export("json", None).unwrap();
-    assert_eq!(out1, out2, "export json must be byte-identical on repeated calls");
+    assert_eq!(
+        out1, out2,
+        "export json must be byte-identical on repeated calls"
+    );
 }
 
 /// TC-0039-02: export "ai-context" contains no "exported_at" timestamp field
@@ -116,7 +122,10 @@ fn test_validate_issues_sorted_by_requirement_id() {
         .collect();
     let mut sorted = ids.clone();
     sorted.sort();
-    assert_eq!(ids, sorted, "validate issues must be sorted by requirement_id");
+    assert_eq!(
+        ids, sorted,
+        "validate issues must be sorted by requirement_id"
+    );
 }
 
 /// TC-0039-05: ai-context export paths contain only forward slashes

@@ -3,8 +3,8 @@
 //! Builds the traceability graph from requirements and code references,
 //! providing gap detection, impact analysis, and validation.
 
-use crate::cache::Cache;
 use crate::Result;
+use crate::cache::Cache;
 use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement, RequirementType};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,8 +29,10 @@ impl TraceGraph {
         let code_refs_vec = cache.get_all_code_refs()?;
         let links = cache.get_all_links()?;
 
-        let requirements: HashMap<String, Requirement> =
-            requirements_vec.into_iter().map(|r| (r.id.clone(), r)).collect();
+        let requirements: HashMap<String, Requirement> = requirements_vec
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
 
         let mut code_refs: HashMap<String, Vec<CodeRef>> = HashMap::new();
         for cr in code_refs_vec {
@@ -61,7 +63,11 @@ impl TraceGraph {
     pub fn get_children(&self, id: &str) -> Vec<&Requirement> {
         self.children
             .get(id)
-            .map(|ids| ids.iter().filter_map(|id| self.requirements.get(id)).collect())
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| self.requirements.get(id))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -109,12 +115,11 @@ impl TraceGraph {
         }
 
         for link in &self.links {
-            if link.link_type == LinkType::Verifies {
-                if let Some(target_req) = self.requirements.get(&link.target) {
-                    if target_req.req_type == RequirementType::Llr {
-                        coverage.llr_tested += 1;
-                    }
-                }
+            if link.link_type == LinkType::Verifies
+                && let Some(target_req) = self.requirements.get(&link.target)
+                && target_req.req_type == RequirementType::Llr
+            {
+                coverage.llr_tested += 1;
             }
         }
 
@@ -136,10 +141,10 @@ impl TraceGraph {
                 RequirementType::Llr => {
                     if req.parent.is_none() {
                         gaps.llr_without_parent.push(id.clone());
-                    } else if let Some(parent) = &req.parent {
-                        if !self.requirements.contains_key(parent) {
-                            gaps.llr_missing_parent.push(id.clone());
-                        }
+                    } else if let Some(parent) = &req.parent
+                        && !self.requirements.contains_key(parent)
+                    {
+                        gaps.llr_missing_parent.push(id.clone());
                     }
                     if !self.code_refs.contains_key(id) {
                         gaps.llr_without_code.push(id.clone());
@@ -150,8 +155,7 @@ impl TraceGraph {
         }
 
         for link in &self.links {
-            if link.link_type != LinkType::Verifies
-                && !self.requirements.contains_key(&link.source)
+            if link.link_type != LinkType::Verifies && !self.requirements.contains_key(&link.source)
             {
                 gaps.undefined_ids.push(link.source.clone());
             }
@@ -302,8 +306,7 @@ impl TraceGraph {
         }
 
         for link in &self.links {
-            if link.link_type != LinkType::Verifies
-                && !self.requirements.contains_key(&link.source)
+            if link.link_type != LinkType::Verifies && !self.requirements.contains_key(&link.source)
             {
                 issues.push(ValidationIssue {
                     severity: Severity::Error,
@@ -321,7 +324,9 @@ impl TraceGraph {
         }
 
         issues.sort_by(|a, b| {
-            a.requirement_id.as_deref().unwrap_or("")
+            a.requirement_id
+                .as_deref()
+                .unwrap_or("")
                 .cmp(b.requirement_id.as_deref().unwrap_or(""))
                 .then(a.message.cmp(&b.message))
         });
@@ -354,9 +359,7 @@ impl TraceGraph {
                     indent,
                     cr.file.display(),
                     cr.line,
-                    cr.line_end
-                        .map(|e| format!("-{}", e))
-                        .unwrap_or_default()
+                    cr.line_end.map(|e| format!("-{}", e)).unwrap_or_default()
                 ));
             }
         }

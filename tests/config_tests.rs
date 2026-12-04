@@ -23,7 +23,11 @@ fn default_config_when_file_absent() {
     fs::remove_file(config_path(&dir)).unwrap();
 
     let result = ReqEngine::open(dir.path());
-    assert!(result.is_ok(), "open should succeed with no config file: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "open should succeed with no config file: {:?}",
+        result.err()
+    );
 }
 
 /// TC-002 — Custom source_dirs in config are respected.
@@ -34,18 +38,18 @@ fn custom_source_dirs_respected() {
     ReqEngine::init(dir.path(), Some("test")).unwrap();
 
     // Write custom config
-    fs::write(
-        config_path(&dir),
-        "source_dirs = [\"custom_src\"]\n",
-    )
-    .unwrap();
+    fs::write(config_path(&dir), "source_dirs = [\"custom_src\"]\n").unwrap();
 
     // Create the custom source directory
     fs::create_dir_all(dir.path().join("custom_src")).unwrap();
 
     let engine = ReqEngine::open(dir.path()).unwrap();
     let result = engine.scan(None, false);
-    assert!(result.is_ok(), "scan should complete with custom source dir: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "scan should complete with custom source dir: {:?}",
+        result.err()
+    );
 }
 
 /// TC-003 — Missing config file does not panic; falls back to defaults.
@@ -57,7 +61,11 @@ fn missing_config_no_panic() {
     fs::remove_file(config_path(&dir)).unwrap();
 
     let result = ReqEngine::open(dir.path());
-    assert!(result.is_ok(), "open should return Ok when config is absent: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "open should return Ok when config is absent: {:?}",
+        result.err()
+    );
 }
 
 /// TC-004 — Invalid TOML in config returns a clear Err.
@@ -72,8 +80,5 @@ fn invalid_toml_returns_err() {
     let result = ReqEngine::open(dir.path());
     assert!(result.is_err(), "open should fail on invalid TOML");
     let msg = format!("{:?}", result.err());
-    assert!(
-        msg.len() > 0,
-        "error message should be non-empty"
-    );
+    assert!(!msg.is_empty(), "error message should be non-empty");
 }

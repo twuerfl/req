@@ -19,3 +19,5 @@ Thumbs.db
 
 # Local tool configs
 .claude/
+# Python bytecode
+__pycache__/

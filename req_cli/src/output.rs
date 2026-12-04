@@ -1,12 +1,12 @@
 //! Terminal output helpers for the req CLI.
 
 use colored::Colorize;
+use req_engine::FindingSeverity;
 use req_engine::ai_import::ImportResult;
 use req_engine::{
-    CriteriaReport, IndependenceResult, LineCoverageScore, MutationReport,
-    RequirementStatus, ScanResult, TrivialityReport,
+    CriteriaReport, IndependenceResult, LineCoverageScore, MutationReport, RequirementStatus,
+    ScanResult, TrivialityReport,
 };
-use req_engine::FindingSeverity;
 
 /// Print the result of a scan operation
 pub fn print_scan_result(result: &ScanResult) {
@@ -210,7 +210,10 @@ pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
         std::collections::HashMap::new();
     for s in scores {
         let key = (s.req_id.clone(), s.file.clone());
-        let keep = best.get(&key).map(|prev| s.lines_total > prev.lines_total).unwrap_or(true);
+        let keep = best
+            .get(&key)
+            .map(|prev| s.lines_total > prev.lines_total)
+            .unwrap_or(true);
         if keep {
             best.insert(key, s);
         }
@@ -219,12 +222,16 @@ pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
 
     // Sort: primary = req_id prefix (LLR/TST/…), secondary = numeric suffix.
     let num_suffix = |id: &str| -> u32 {
-        id.splitn(2, '-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0)
+        id.split_once('-')
+            .map(|x| x.1)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
     };
     unique.sort_by(|a, b| {
         let pa = &a.req_id[..a.req_id.find('-').unwrap_or(a.req_id.len())];
         let pb = &b.req_id[..b.req_id.find('-').unwrap_or(b.req_id.len())];
-        pa.cmp(pb).then(num_suffix(&a.req_id).cmp(&num_suffix(&b.req_id)))
+        pa.cmp(pb)
+            .then(num_suffix(&a.req_id).cmp(&num_suffix(&b.req_id)))
     });
 
     let fmt_score = |s: &LineCoverageScore| -> String {
@@ -242,8 +249,14 @@ pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
         )
     };
 
-    let llr: Vec<_> = unique.iter().filter(|s| s.req_id.starts_with("LLR-")).collect();
-    let tst: Vec<_> = unique.iter().filter(|s| s.req_id.starts_with("TST-")).collect();
+    let llr: Vec<_> = unique
+        .iter()
+        .filter(|s| s.req_id.starts_with("LLR-"))
+        .collect();
+    let tst: Vec<_> = unique
+        .iter()
+        .filter(|s| s.req_id.starts_with("TST-"))
+        .collect();
     let other: Vec<_> = unique
         .iter()
         .filter(|s| !s.req_id.starts_with("LLR-") && !s.req_id.starts_with("TST-"))
@@ -290,7 +303,12 @@ pub fn print_independence_result(result: &IndependenceResult) {
     println!();
 
     for v in &result.violations {
-        println!("{} {} — shared identities: {}", "VIOLATION".red(), v.req_id, v.shared.join(", "));
+        println!(
+            "{} {} — shared identities: {}",
+            "VIOLATION".red(),
+            v.req_id,
+            v.shared.join(", ")
+        );
         println!("  impl authors: {}", v.impl_identities.join(", "));
         println!("  test authors: {}", v.test_identities.join(", "));
         println!();

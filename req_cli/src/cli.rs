@@ -69,9 +69,7 @@ pub enum Commands {
     },
 
     /// Show traceability tree for a requirement
-    Trace {
-        id: String,
-    },
+    Trace { id: String },
 
     /// Show coverage statistics
     Coverage,
@@ -180,7 +178,8 @@ pub enum Commands {
     Remove {
         /// Requirement ID to remove (e.g. LLR-0042)
         id: String,
-        /// Purge cache entries only — do not delete the .md file
+        /// Purge cache entries only — do not delete the .md file.
+        /// The next `req scan` reloads the requirement while its file exists.
         #[arg(long)]
         cache_only: bool,
         /// Skip dependency check (remove even if children or code refs exist)
@@ -269,12 +268,13 @@ impl Cli {
 
         let result = match &self.command {
             Commands::Init { name } => self.cmd_init(&base, name.as_deref()),
-            Commands::New { req_type, title, parent, status } => {
-                self.cmd_new(&base, req_type, title, parent.as_deref(), status)
-            }
-            Commands::Scan { source, clear } => {
-                self.cmd_scan(&base, source.as_deref(), *clear)
-            }
+            Commands::New {
+                req_type,
+                title,
+                parent,
+                status,
+            } => self.cmd_new(&base, req_type, title, parent.as_deref(), status),
+            Commands::Scan { source, clear } => self.cmd_scan(&base, source.as_deref(), *clear),
             Commands::Trace { id } => self.cmd_trace(&base, id),
             Commands::Coverage => self.cmd_coverage(&base),
             Commands::Gaps => self.cmd_gaps(&base),
@@ -283,27 +283,37 @@ impl Cli {
             Commands::Export { format, output, id } => {
                 self.cmd_export(&base, format, output.as_deref(), id.as_deref())
             }
-            Commands::Import { input, format, provenance } => {
-                self.cmd_import(&base, input, format, provenance.as_deref())
-            }
-            Commands::ImportReqif { input, mapping, provenance } => {
-                self.cmd_import_reqif(&base, input, mapping.as_deref(), provenance.as_deref())
-            }
+            Commands::Import {
+                input,
+                format,
+                provenance,
+            } => self.cmd_import(&base, input, format, provenance.as_deref()),
+            Commands::ImportReqif {
+                input,
+                mapping,
+                provenance,
+            } => self.cmd_import_reqif(&base, input, mapping.as_deref(), provenance.as_deref()),
             Commands::ExportReqif { output, mapping } => {
                 self.cmd_export_reqif(&base, output, mapping.as_deref())
             }
             Commands::List { r#type } => self.cmd_list(&base, r#type.as_deref()),
             Commands::Hooks { command } => self.cmd_hooks(command),
             Commands::Ci { ci_type, output } => self.cmd_ci(ci_type, output),
-            Commands::ImportAi { input, dry_run, interactive, provenance } => {
-                self.cmd_import_ai(&base, input, *dry_run, *interactive, provenance.as_deref())
-            }
+            Commands::ImportAi {
+                input,
+                dry_run,
+                interactive,
+                provenance,
+            } => self.cmd_import_ai(&base, input, *dry_run, *interactive, provenance.as_deref()),
             Commands::CheckProvenance => self.cmd_check_provenance(&base),
             Commands::Migrate { dry_run } => self.cmd_migrate(&base, *dry_run),
             Commands::Audit { command } => self.cmd_audit(&base, command),
-            Commands::Remove { id, cache_only, force, yes } => {
-                self.cmd_remove(&base, id, *cache_only, *force, *yes)
-            }
+            Commands::Remove {
+                id,
+                cache_only,
+                force,
+                yes,
+            } => self.cmd_remove(&base, id, *cache_only, *force, *yes),
         };
 
         match result {
@@ -407,7 +417,11 @@ impl Cli {
         } else if cache_only {
             println!("{} {} purged from cache (file kept)", "✓".green(), id);
         } else {
-            println!("{} {} purged from cache (file not found on disk)", "✓".green(), id);
+            println!(
+                "{} {} purged from cache (file not found on disk)",
+                "✓".green(),
+                id
+            );
         }
 
         Ok(())
@@ -565,7 +579,10 @@ impl Cli {
         println!("Impact Analysis for {}", id);
         println!("═════════════════════════");
         println!();
-        println!("Affected requirements ({}):", impact.affected_requirements.len());
+        println!(
+            "Affected requirements ({}):",
+            impact.affected_requirements.len()
+        );
         for r in &impact.affected_requirements {
             println!("  - {}", r);
         }
@@ -656,7 +673,11 @@ impl Cli {
     ) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
         let requirements = engine.import(input, format, provenance)?;
-        println!("{} Imported {} requirements", "✓".green(), requirements.len());
+        println!(
+            "{} Imported {} requirements",
+            "✓".green(),
+            requirements.len()
+        );
         Ok(())
     }
 
@@ -668,8 +689,8 @@ impl Cli {
         mapping: Option<&std::path::Path>,
         provenance: Option<&str>,
     ) -> anyhow::Result<()> {
-        use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
         use req_engine::adapter::RequirementAdapter;
+        use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
 
@@ -691,12 +712,7 @@ impl Cli {
             }
         }
 
-        for req in &requirements {
-            engine.cache().upsert_requirement(req)?;
-        }
-
-        use req_engine::adapter::MarkdownAdapter;
-        MarkdownAdapter::new().write(&requirements, base)?;
+        engine.store_requirements(&requirements)?;
 
         println!(
             "{} Imported {} requirements from ReqIF",
@@ -727,8 +743,8 @@ impl Cli {
         output: &std::path::Path,
         mapping: Option<&std::path::Path>,
     ) -> anyhow::Result<()> {
-        use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
         use req_engine::adapter::RequirementAdapter;
+        use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
 
@@ -740,7 +756,9 @@ impl Cli {
             ReqIfMapping::default()
         };
 
-        let requirements = engine.cache().get_all_requirements()?;
+        // Sorted and with aliases, so re-exports reuse the original ReqIF
+        // identifiers and produce stable output.
+        let requirements = engine.list_requirements(None)?;
         let adapter = ReqIfAdapter::with_mapping(reqif_mapping);
         adapter.write(&requirements, output)?;
 
@@ -876,10 +894,7 @@ impl Cli {
                 println!("Parent: {}", p);
             }
             if !suggestion.text.is_empty() {
-                println!(
-                    "Text:  {}",
-                    suggestion.text.lines().next().unwrap_or("")
-                );
+                println!("Text:  {}", suggestion.text.lines().next().unwrap_or(""));
             }
             println!("{}", "─".repeat(60));
 
@@ -940,12 +955,13 @@ impl Cli {
                 output::print_coverage_scores(&scores);
             }
 
-            AuditCommands::ExportContext { id, mutation, coverage, output } => {
-                let bundle = engine.audit_export(
-                    id,
-                    mutation.as_deref(),
-                    coverage.as_deref(),
-                )?;
+            AuditCommands::ExportContext {
+                id,
+                mutation,
+                coverage,
+                output,
+            } => {
+                let bundle = engine.audit_export(id, mutation.as_deref(), coverage.as_deref())?;
                 let json = serde_json::to_string_pretty(&bundle)?;
                 if let Some(path) = output {
                     std::fs::write(path, &json)?;
@@ -970,8 +986,7 @@ impl Cli {
 
     fn cmd_check_provenance(&self, base: &std::path::Path) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
-        let violations =
-            req_engine::provenance::check_all_provenance(base, engine.cache())?;
+        let violations = req_engine::provenance::check_all_provenance(base, engine.cache())?;
 
         if violations.is_empty() {
             println!("{}", "✓ All requirements have valid provenance".green());
@@ -1033,7 +1048,11 @@ impl Cli {
             label,
             result.migrated.len(),
             result.total,
-            if dry_run { "would be updated" } else { "updated" }
+            if dry_run {
+                "would be updated"
+            } else {
+                "updated"
+            }
         );
 
         if !result.errors.is_empty() && self.strict {

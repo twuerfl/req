@@ -2,7 +2,9 @@
 // REQ: TST-0023
 // VERIFIES: LLR-0018
 
-use req_engine::{CodeRef, Link, LinkType, ReqEngine, Requirement, RequirementStatus, RequirementType};
+use req_engine::{
+    CodeRef, Link, LinkType, ReqEngine, Requirement, RequirementStatus, RequirementType,
+};
 use std::path::PathBuf;
 use tempfile::TempDir;
 

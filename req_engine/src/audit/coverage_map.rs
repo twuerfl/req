@@ -80,7 +80,10 @@ pub fn parse_llvm_cov_report(
             .collect();
         coverage_points.sort_by_key(|(l, _)| *l);
 
-        segment_coverage.entry(norm).or_default().extend(coverage_points);
+        segment_coverage
+            .entry(norm)
+            .or_default()
+            .extend(coverage_points);
     }
 
     // Secondary path: function-level region data (explicit-range semantics).
@@ -159,8 +162,7 @@ pub fn parse_llvm_cov_report(
                     // Cursor: last segment with line ≤ line_num sets exec_count.
                     let exec_count = coverage
                         .iter()
-                        .filter(|(l, _)| *l <= line_num)
-                        .last()
+                        .rfind(|(l, _)| *l <= line_num)
                         .map(|(_, c)| *c)
                         .unwrap_or(0);
                     lines_total += 1;
@@ -186,19 +188,14 @@ pub fn parse_llvm_cov_report(
             // was called according to functions[].  LLVM mangled names embed
             // source identifiers verbatim, so contains() is reliable for
             // names ≥ 4 characters.
-            if lines_hit == 0 {
-                if let Some(sym) = &cr.symbol {
-                    if sym.len() >= 4 {
-                        if let Some(covered) =
-                            symbol_covered_by_functions(sym, &norm_file, &functions)
-                        {
-                            if covered {
-                                lines_hit = lines_total.max(1);
-                                lines_total = lines_total.max(1);
-                            }
-                        }
-                    }
-                }
+            if lines_hit == 0
+                && let Some(sym) = &cr.symbol
+                && sym.len() >= 4
+                && let Some(covered) = symbol_covered_by_functions(sym, &norm_file, &functions)
+                && covered
+            {
+                lines_hit = lines_total.max(1);
+                lines_total = lines_total.max(1);
             }
 
             // Skip entries where we have neither line data nor a symbol match.
@@ -263,154 +260,4 @@ fn symbol_covered_by_functions(
 
 fn normalise_path(raw: &str) -> String {
     raw.replace('\\', "/")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use std::path::PathBuf;
-    use tempfile::NamedTempFile;
-
-    fn write_json(content: &str) -> NamedTempFile {
-        let mut f = NamedTempFile::new().unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        f
-    }
-
-    fn make_refs(req_id: &str, file: &str, line: usize, line_end: usize) -> HashMap<String, Vec<CodeRef>> {
-        let mut m = HashMap::new();
-        m.insert(
-            req_id.to_string(),
-            vec![CodeRef {
-                req_id: req_id.to_string(),
-                file: PathBuf::from(file),
-                line,
-                line_end: Some(line_end),
-                hash: None,
-                symbol: None,
-            }],
-        );
-        m
-    }
-
-    #[test]
-    fn parses_valid_llvm_json_and_scores() {
-        // Segments covering lines 1-5: lines 1-3 exec_count=1, lines 4-5 exec_count=0
-        let json = r#"{
-            "data": [{
-                "files": [{
-                    "filename": "src/foo.rs",
-                    "segments": [
-                        [1, 0, 1, true, true],
-                        [4, 0, 0, true, true],
-                        [6, 0, 0, true, false]
-                    ]
-                }]
-            }]
-        }"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 1, 6);
-        let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        let score = scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
-        assert_eq!(score.lines_total, 5);
-        assert_eq!(score.lines_hit, 3);
-        assert!((score.hit_percent.unwrap() - 60.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn line_with_zero_count_is_missed() {
-        let json = r#"{
-            "data": [{
-                "files": [{
-                    "filename": "src/foo.rs",
-                    "segments": [[1, 0, 0, true, true]]
-                }]
-            }]
-        }"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 1, 2);
-        let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        let score = scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
-        assert_eq!(score.lines_hit, 0);
-    }
-
-    #[test]
-    fn lines_outside_refs_are_ignored() {
-        let json = r#"{"data": [{"files": [{"filename": "src/foo.rs", "segments": [[50,0,5,true,true]]}]}]}"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 1, 5);
-        let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        // Lines 1-4 have no covering segment so exec_count=0 → missed
-        if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
-            assert_eq!(score.lines_hit, 0);
-        }
-    }
-
-    #[test]
-    fn malformed_json_returns_parse_error() {
-        let f = write_json("not json at all");
-        let result = parse_llvm_cov_report(f.path(), &HashMap::new());
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn path_separators_normalised() {
-        let json = r#"{
-            "data": [{"files": [{"filename": "src\\foo.rs", "segments": [[1,0,5,true,true]]}]}]
-        }"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 1, 2);
-        let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        assert!(!scores.is_empty(), "expected match after path normalisation");
-    }
-
-    #[test]
-    fn symbol_fallback_reports_covered_when_function_called() {
-        // files[] is empty → region fallback. The region coverage map will have
-        // no entry for line 1 (the comment line). But the CodeRef has a symbol
-        // that appears in the functions[] mangled name with count > 0.
-        let json = r#"{
-            "data": [{
-                "files": [],
-                "functions": [{
-                    "name": "_RNv...9scan_file...",
-                    "filenames": ["src/scanner.rs"],
-                    "count": 6,
-                    "regions": []
-                }]
-            }]
-        }"#;
-        let f = write_json(json);
-        let mut refs = make_refs("LLR-0001", "src/scanner.rs", 1, 2);
-        // Attach a symbol so Track B activates.
-        refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("scan_file".to_string());
-        let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        let score = scores.iter().find(|s| s.req_id == "LLR-0001").expect("expected score");
-        assert!(score.lines_hit > 0, "symbol fallback should report covered; got {score:?}");
-    }
-
-    #[test]
-    fn symbol_fallback_respects_uncalled_function() {
-        let json = r#"{
-            "data": [{
-                "files": [],
-                "functions": [{
-                    "name": "_RNv...12never_called...",
-                    "filenames": ["src/foo.rs"],
-                    "count": 0,
-                    "regions": []
-                }]
-            }]
-        }"#;
-        let f = write_json(json);
-        let mut refs = make_refs("LLR-0001", "src/foo.rs", 1, 2);
-        refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("never_called".to_string());
-        let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        // No region data → no score entry (file not in region_coverage), OR
-        // score entry with lines_hit == 0 if fallback finds count == 0.
-        if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
-            assert_eq!(score.lines_hit, 0, "uncalled function should have 0 hits; got {score:?}");
-        }
-    }
 }

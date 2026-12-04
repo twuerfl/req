@@ -30,10 +30,7 @@ pub fn parse_mutants_report(
             .get("file")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        let line = record
-            .get("line")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
+        let line = record.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let outcome = record
             .get("outcome")
             .and_then(|v| v.as_str())
@@ -89,82 +86,4 @@ pub fn parse_mutants_report(
 
 fn normalise_path(raw: &str) -> String {
     raw.replace('\\', "/")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use req_lib::CodeRef;
-    use std::io::Write;
-    use std::path::PathBuf;
-    use tempfile::NamedTempFile;
-
-    fn write_json(content: &str) -> NamedTempFile {
-        let mut f = NamedTempFile::new().unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        f
-    }
-
-    fn make_refs(req_id: &str, file: &str, line: usize, line_end: usize) -> HashMap<String, Vec<CodeRef>> {
-        let mut m = HashMap::new();
-        m.insert(
-            req_id.to_string(),
-            vec![CodeRef {
-                req_id: req_id.to_string(),
-                file: PathBuf::from(file),
-                line,
-                line_end: Some(line_end),
-                hash: None,
-                symbol: None,
-            }],
-        );
-        m
-    }
-
-    #[test]
-    fn parses_valid_json_and_counts() {
-        let json = r#"[
-            {"file":"src/foo.rs","line":10,"kind":"Replace","outcome":"Caught"},
-            {"file":"src/foo.rs","line":11,"kind":"Replace","outcome":"Missed"}
-        ]"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 8, 15);
-        let report = parse_mutants_report(f.path(), &refs).unwrap();
-        let score = report.scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
-        assert_eq!(score.caught, 1);
-        assert_eq!(score.missed, 1);
-        assert_eq!(score.mutants_total, 2);
-        assert!((score.score_percent.unwrap() - 50.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn unmatched_mutant_goes_to_untagged() {
-        let json = r#"[{"file":"src/other.rs","line":100,"outcome":"Caught"}]"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 1, 10);
-        let report = parse_mutants_report(f.path(), &refs).unwrap();
-        assert_eq!(report.untagged_mutants, 1);
-        assert!(report.scores.is_empty());
-    }
-
-    #[test]
-    fn unviable_counts_in_total_not_caught_or_missed() {
-        let json = r#"[{"file":"src/foo.rs","line":5,"outcome":"Unviable"}]"#;
-        let f = write_json(json);
-        let refs = make_refs("LLR-0001", "src/foo.rs", 1, 10);
-        let report = parse_mutants_report(f.path(), &refs).unwrap();
-        let score = report.scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
-        assert_eq!(score.mutants_total, 1);
-        assert_eq!(score.caught, 0);
-        assert_eq!(score.missed, 0);
-        assert!(score.score_percent.is_none());
-    }
-
-    #[test]
-    fn malformed_json_returns_parse_error() {
-        let f = write_json("{ not valid json }");
-        let refs = HashMap::new();
-        let result = parse_mutants_report(f.path(), &refs);
-        assert!(result.is_err());
-    }
 }

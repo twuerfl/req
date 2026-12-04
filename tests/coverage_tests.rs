@@ -2,9 +2,9 @@
 // REQ: TST-0005
 // VERIFIES: LLR-0005
 
-use req_engine::{Requirement, RequirementType, CodeRef};
 use req_engine::cache::Cache;
 use req_engine::trace::TraceGraph;
+use req_engine::{CodeRef, Requirement, RequirementType};
 use std::path::PathBuf;
 
 fn make_cache(dir: &std::path::Path) -> Cache {
@@ -18,10 +18,18 @@ fn test_hlr_coverage_with_llr() {
     let dir = tempfile::tempdir().unwrap();
     let cache = make_cache(dir.path());
 
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Top".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Top".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
 
-    let mut llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Sub".to_string());
+    let mut llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Sub".to_string(),
+    );
     llr.parent = Some("HLR-0001".to_string());
     cache.upsert_requirement(&llr).unwrap();
 
@@ -40,7 +48,11 @@ fn test_hlr_coverage_without_llr() {
     let dir = tempfile::tempdir().unwrap();
     let cache = make_cache(dir.path());
 
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Top".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Top".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
 
     let graph = TraceGraph::from_cache(&cache).unwrap();
@@ -58,7 +70,11 @@ fn test_llr_implementation_coverage() {
     let dir = tempfile::tempdir().unwrap();
     let cache = make_cache(dir.path());
 
-    let llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Impl".to_string());
+    let llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Impl".to_string(),
+    );
     cache.upsert_requirement(&llr).unwrap();
 
     let code_ref = CodeRef {
@@ -86,7 +102,11 @@ fn test_llr_not_implemented_without_code_ref() {
     let dir = tempfile::tempdir().unwrap();
     let cache = make_cache(dir.path());
 
-    let llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Impl".to_string());
+    let llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Impl".to_string(),
+    );
     cache.upsert_requirement(&llr).unwrap();
 
     let graph = TraceGraph::from_cache(&cache).unwrap();

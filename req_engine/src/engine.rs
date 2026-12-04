@@ -12,10 +12,10 @@ use crate::scanner::CodeScanner;
 use crate::trace::{ImpactResult, TraceGaps, TraceGraph, ValidationIssue};
 use crate::{Error, Result};
 use req_lib::{
-    AiExport, AuditBundle, AuditCriterion, AUDIT_PROMPT_HINT, AUDIT_SCHEMA_VERSION,
-    CodeRef, Coverage, CriteriaReport, CriterionStatus, IndependenceResult,
-    Link, LinkType, LineCoverageScore, MutationReport, Requirement, RequirementStatus,
-    RequirementType, SourceSpan, TrivialityReport,
+    AUDIT_PROMPT_HINT, AUDIT_SCHEMA_VERSION, AiExport, AuditBundle, AuditCriterion, CodeRef,
+    Coverage, CriteriaReport, CriterionStatus, IndependenceResult, LineCoverageScore, Link,
+    LinkType, MutationReport, Requirement, RequirementStatus, RequirementType, SourceSpan,
+    TrivialityReport,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -83,6 +83,11 @@ impl ReqEngine {
     // ── Requirements ──────────────────────────────────────────────────────────
 
     /// Create a new requirement and write it to disk + cache.
+    ///
+    /// The requirement files are loaded first, so the new ID never collides
+    /// with a file that is not yet in the cache (e.g. a fresh clone before the
+    /// first `req scan`). An existing file is never overwritten.
+    // REQ: LLR-0006
     pub fn create_requirement(
         &self,
         req_type: RequirementType,
@@ -90,31 +95,62 @@ impl ReqEngine {
         parent: Option<&str>,
         status: RequirementStatus,
     ) -> Result<Requirement> {
+        self.load_requirements_from_disk()?;
         let existing_ids = self.cache.get_all_ids()?;
         let id = Requirement::generate_id(req_type, &existing_ids);
 
-        if let Some(pid) = parent {
-            if !self.cache.requirement_exists(pid)? {
-                return Err(Error::ParentNotFound(pid.to_string()));
-            }
+        if let Some(pid) = parent
+            && !self.cache.requirement_exists(pid)?
+        {
+            return Err(Error::ParentNotFound(pid.to_string()));
         }
 
         let mut req = Requirement::new(id, req_type, title.to_string());
         req.parent = parent.map(str::to_string);
         req.status = status;
 
-        let md = MarkdownAdapter::new();
-        md.write(&[req.clone()], &self.base)?;
+        let path = self.requirement_path(&req);
+        if path.exists() {
+            return Err(Error::DuplicateId(format!(
+                "{} ({} already exists)",
+                req.id,
+                path.display()
+            )));
+        }
+
+        self.write_requirement_files(std::slice::from_ref(&req))?;
         self.cache.upsert_requirement(&req)?;
 
         Ok(req)
     }
 
+    /// Path of a requirement's file below the configured `requirements_dir`.
+    pub fn requirement_path(&self, req: &Requirement) -> PathBuf {
+        MarkdownAdapter::path_in_requirements_dir(&self.config.requirements_path(&self.base), req)
+    }
+
+    /// Write requirement files below the configured `requirements_dir`.
+    // REQ: LLR-0008
+    pub fn write_requirement_files(&self, requirements: &[Requirement]) -> Result<()> {
+        MarkdownAdapter::new()
+            .write_to_requirements_dir(requirements, &self.config.requirements_path(&self.base))
+    }
+
+    /// Write requirement files and upsert them into the cache.
+    pub fn store_requirements(&self, requirements: &[Requirement]) -> Result<()> {
+        for req in requirements {
+            self.cache.upsert_requirement(req)?;
+        }
+        self.write_requirement_files(requirements)
+    }
+
     /// Remove a requirement from disk and/or the cache.
     ///
-    /// * `cache_only` — purge cache entries without deleting the `.md` file.
+    /// * `cache_only` — purge cache entries without deleting the `.md` file
+    ///   (repair scenario). Because the file is authoritative, the next `scan`
+    ///   loads the requirement again while the file exists.
     /// * `force`      — skip the dependent-check; remove even if children or
-    ///                  code references exist.
+    ///   code references exist.
     ///
     /// Returns `Err(RequirementNotFound)` if the ID is unknown.
     // REQ: LLR-0035
@@ -145,11 +181,8 @@ impl ReqEngine {
                     file_deleted = true;
                 }
             } else {
-                // Derive path from the standard layout when source_file is absent
-                let derived = crate::adapter::markdown::MarkdownAdapter::get_requirement_path(
-                    &self.base,
-                    &req,
-                );
+                // Derive path from the configured layout when source_file is absent
+                let derived = self.requirement_path(&req);
                 if derived.exists() {
                     std::fs::remove_file(&derived)?;
                     file_deleted = true;
@@ -166,10 +199,7 @@ impl ReqEngine {
 
     /// List requirements, optionally filtered by type.
     // REQ: LLR-0034
-    pub fn list_requirements(
-        &self,
-        filter: Option<RequirementType>,
-    ) -> Result<Vec<Requirement>> {
+    pub fn list_requirements(&self, filter: Option<RequirementType>) -> Result<Vec<Requirement>> {
         let mut reqs = match filter {
             Some(t) => self.cache.get_requirements_by_type(t),
             None => self.cache.get_all_requirements(),
@@ -183,14 +213,12 @@ impl ReqEngine {
     /// Scan source directories for requirement tags.
     ///
     /// Returns a `ScanResult` with counts — no I/O to the terminal.
-    pub fn scan(
-        &self,
-        source_override: Option<&Path>,
-        clear: bool,
-    ) -> Result<ScanResult> {
+    pub fn scan(&self, source_override: Option<&Path>, clear: bool) -> Result<ScanResult> {
         if clear {
             self.cache.clear_code_refs()?;
         }
+
+        self.load_requirements_from_disk()?;
 
         let source_dirs: Vec<PathBuf> = if let Some(s) = source_override {
             vec![s.to_path_buf()]
@@ -242,10 +270,11 @@ impl ReqEngine {
 
                 self.cache.delete_criterion_links_for_file(&file)?;
                 for tag in &tags {
-                    if tag.tag_type == crate::scanner::TagType::Criterion {
-                        if let Some(index) = tag.criterion_index {
-                            self.cache.insert_criterion_link(&tag.req_id, index, &file, tag.line)?;
-                        }
+                    if tag.tag_type == crate::scanner::TagType::Criterion
+                        && let Some(index) = tag.criterion_index
+                    {
+                        self.cache
+                            .insert_criterion_link(&tag.req_id, index, &file, tag.line)?;
                     }
                 }
 
@@ -278,6 +307,42 @@ impl ReqEngine {
             undefined_refs,
             missing_dirs,
         })
+    }
+
+    /// Synchronise the requirement table with the files under `requirements_dir`.
+    ///
+    /// Requirement files are the authoritative store; this makes `scan` rebuild
+    /// the requirement table from disk, e.g. after `cache.db` was deleted or in a
+    /// fresh clone. Existing cache rows are updated in place (code refs and
+    /// import status are preserved). Cached requirements whose file no longer
+    /// exists are purged. A file that exists but fails to parse is left alone
+    /// so a typo does not wipe its code references.
+    // REQ: LLR-0004
+    fn load_requirements_from_disk(&self) -> Result<()> {
+        let req_dir = self.config.requirements_path(&self.base);
+        if !req_dir.is_dir() {
+            return Ok(());
+        }
+        let on_disk = MarkdownAdapter::new().read(&req_dir)?;
+        let loaded: std::collections::HashSet<&str> =
+            on_disk.iter().map(|r| r.id.as_str()).collect();
+        for req in &on_disk {
+            self.cache.upsert_requirement(req)?;
+        }
+        for id in self.cache.get_all_ids()? {
+            if loaded.contains(id.as_str()) {
+                continue;
+            }
+            let Some(req) = self.cache.get_requirement(&id)? else {
+                continue;
+            };
+            let file_exists = req.source_file.as_deref().is_some_and(Path::exists)
+                || self.requirement_path(&req).exists();
+            if !file_exists {
+                self.cache.purge_requirement(&id)?;
+            }
+        }
+        Ok(())
     }
 
     // ── Analysis ──────────────────────────────────────────────────────────────
@@ -318,7 +383,9 @@ impl ReqEngine {
         // Re-use graph.validate() but inject the import flags from the full gaps
         let mut issues = graph.validate_with_gaps(full_gaps);
         issues.sort_by(|a, b| {
-            a.requirement_id.as_deref().unwrap_or("")
+            a.requirement_id
+                .as_deref()
+                .unwrap_or("")
                 .cmp(b.requirement_id.as_deref().unwrap_or(""))
                 .then(a.message.cmp(&b.message))
         });
@@ -356,8 +423,12 @@ impl ReqEngine {
         let mut by_req: HashMap<String, Vec<req_lib::TrivialityFinding>> = HashMap::new();
 
         for cr in &refs {
-            let findings = triviality::analyse_code_ref(&cr.file, cr.line, cr.line_end, &cr.req_id)?;
-            by_req.entry(cr.req_id.clone()).or_default().extend(findings);
+            let findings =
+                triviality::analyse_code_ref(&cr.file, cr.line, cr.line_end, &cr.req_id)?;
+            by_req
+                .entry(cr.req_id.clone())
+                .or_default()
+                .extend(findings);
         }
 
         Ok(by_req
@@ -378,7 +449,11 @@ impl ReqEngine {
         let mut criteria_texts: Vec<String> = Vec::new();
         for line in req.text.lines() {
             let stripped = line.trim();
-            if let Some(rest) = stripped.strip_prefix("- [ ]").or_else(|| stripped.strip_prefix("- [x]")).or_else(|| stripped.strip_prefix("- [X]")) {
+            if let Some(rest) = stripped
+                .strip_prefix("- [ ]")
+                .or_else(|| stripped.strip_prefix("- [x]"))
+                .or_else(|| stripped.strip_prefix("- [X]"))
+            {
                 criteria_texts.push(rest.trim().to_string());
             }
         }
@@ -395,7 +470,13 @@ impl ReqEngine {
                 let linked = !matching.is_empty();
                 let test_file = matching.first().map(|(_, f, _)| f.clone());
                 let test_line = matching.first().map(|(_, _, l)| *l);
-                CriterionStatus { index, text: text.clone(), linked, test_file, test_line }
+                CriterionStatus {
+                    index,
+                    text: text.clone(),
+                    linked,
+                    test_file,
+                    test_line,
+                }
             })
             .collect();
 
@@ -413,7 +494,11 @@ impl ReqEngine {
             }
         }
 
-        Ok(CriteriaReport { req_id: req_id.to_string(), criteria, warnings })
+        Ok(CriteriaReport {
+            req_id: req_id.to_string(),
+            criteria,
+            warnings,
+        })
     }
 
     /// Parse a `cargo mutants --json` report and return per-LLR scores.
@@ -452,13 +537,18 @@ impl ReqEngine {
         let impl_refs = self.cache.get_code_refs_for_requirement(req_id)?;
         let test_refs = self.cache.get_verifies_refs(req_id)?;
 
-        let implementation_spans = impl_refs.iter().map(|cr| read_span(cr)).collect::<Vec<_>>();
-        let test_spans = test_refs.iter().map(|cr| read_span(cr)).collect::<Vec<_>>();
+        let implementation_spans = impl_refs.iter().map(read_span).collect::<Vec<_>>();
+        let test_spans = test_refs.iter().map(read_span).collect::<Vec<_>>();
 
         let triviality_findings = {
             let mut findings = Vec::new();
             for cr in &impl_refs {
-                findings.extend(triviality::analyse_code_ref(&cr.file, cr.line, cr.line_end, req_id)?);
+                findings.extend(triviality::analyse_code_ref(
+                    &cr.file,
+                    cr.line,
+                    cr.line_end,
+                    req_id,
+                )?);
             }
             findings
         };
@@ -468,16 +558,20 @@ impl ReqEngine {
             .criteria
             .iter()
             .map(|cs| {
-                let test_locations = cs.test_file.as_ref().map(|f| {
-                    vec![SourceSpan {
-                        req_id: req_id.to_string(),
-                        file: f.clone(),
-                        line: cs.test_line.unwrap_or(0),
-                        line_end: None,
-                        source_text: String::new(),
-                        read_warning: None,
-                    }]
-                }).unwrap_or_default();
+                let test_locations = cs
+                    .test_file
+                    .as_ref()
+                    .map(|f| {
+                        vec![SourceSpan {
+                            req_id: req_id.to_string(),
+                            file: f.clone(),
+                            line: cs.test_line.unwrap_or(0),
+                            line_end: None,
+                            source_text: String::new(),
+                            read_warning: None,
+                        }]
+                    })
+                    .unwrap_or_default();
                 AuditCriterion {
                     index: cs.index,
                     text: cs.text.clone(),
@@ -534,9 +628,15 @@ impl ReqEngine {
     // REQ: LLR-0031
     pub fn audit_independence(&self, req_id: Option<&str>) -> Result<IndependenceResult> {
         let (impl_refs, test_refs) = if let Some(id) = req_id {
-            (self.cache.get_code_refs_for_requirement(id)?, self.cache.get_verifies_refs(id)?)
+            (
+                self.cache.get_code_refs_for_requirement(id)?,
+                self.cache.get_verifies_refs(id)?,
+            )
         } else {
-            (self.cache.get_all_code_refs()?, self.cache.get_all_verifies_refs()?)
+            (
+                self.cache.get_all_code_refs()?,
+                self.cache.get_all_verifies_refs()?,
+            )
         };
         independence::check_independence(&self.base, &impl_refs, &test_refs)
     }
@@ -556,11 +656,20 @@ impl ReqEngine {
         for refs in map.values_mut() {
             // Sort so that entries with Some(line_end) come before None.
             refs.sort_by(|a, b| {
-                let key_a = (a.file.to_string_lossy().into_owned(), a.line, a.line_end.unwrap_or(0));
-                let key_b = (b.file.to_string_lossy().into_owned(), b.line, b.line_end.unwrap_or(0));
+                let key_a = (
+                    a.file.to_string_lossy().into_owned(),
+                    a.line,
+                    a.line_end.unwrap_or(0),
+                );
+                let key_b = (
+                    b.file.to_string_lossy().into_owned(),
+                    b.line,
+                    b.line_end.unwrap_or(0),
+                );
                 key_b.cmp(&key_a) // descending: largest line_end first
             });
-            let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<(String, usize)> =
+                std::collections::HashSet::new();
             refs.retain(|cr| seen.insert((cr.file.to_string_lossy().into_owned(), cr.line)));
         }
         Ok(map)
@@ -576,10 +685,12 @@ impl ReqEngine {
         match format {
             "json" => {
                 let mut requirements: Vec<Requirement> = if let Some(req_id) = id {
-                    vec![graph
-                        .get_requirement(req_id)
-                        .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
-                        .clone()]
+                    vec![
+                        graph
+                            .get_requirement(req_id)
+                            .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
+                            .clone(),
+                    ]
                 } else {
                     graph.requirements.values().cloned().collect()
                 };
@@ -611,10 +722,12 @@ impl ReqEngine {
             }
             "markdown" | "md" => {
                 let mut requirements: Vec<Requirement> = if let Some(req_id) = id {
-                    vec![graph
-                        .get_requirement(req_id)
-                        .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
-                        .clone()]
+                    vec![
+                        graph
+                            .get_requirement(req_id)
+                            .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
+                            .clone(),
+                    ]
                 } else {
                     graph.requirements.values().cloned().collect()
                 };
@@ -644,17 +757,14 @@ impl ReqEngine {
             _ => return Err(Error::Config(format!("Unknown import format: {}", format))),
         };
 
-        for req in &requirements {
-            let mut req = req.clone();
-            if let Some(p) = provenance {
+        let mut requirements = requirements;
+        if let Some(p) = provenance {
+            for req in &mut requirements {
                 req.attributes
                     .insert("provenance".to_string(), p.to_string());
             }
-            self.cache.upsert_requirement(&req)?;
         }
-
-        let md = MarkdownAdapter::new();
-        md.write(&requirements, &self.base)?;
+        self.store_requirements(&requirements)?;
 
         // Record import source so staleness can be detected on future scans
         let abs_input = if input.is_absolute() {
@@ -664,7 +774,8 @@ impl ReqEngine {
         };
         if let Ok(hash) = sha256_file(&abs_input) {
             for req in &requirements {
-                self.cache.upsert_import_source(&req.id, &abs_input, &hash)?;
+                self.cache
+                    .upsert_import_source(&req.id, &abs_input, &hash)?;
             }
         }
 
@@ -682,8 +793,7 @@ impl ReqEngine {
         let result = crate::ai_import::import_suggestions(suggestions, &self.cache, &options)?;
 
         if !options.dry_run && !result.imported.is_empty() {
-            let md = MarkdownAdapter::new();
-            md.write(&result.imported, &self.base)?;
+            self.write_requirement_files(&result.imported)?;
 
             // Record import source for staleness detection
             if let Some(ref path) = source_path {
@@ -710,11 +820,12 @@ impl ReqEngine {
     /// If `dry_run` is true the files are parsed and validated but not written.
     /// Returns a [`MigrateResult`] describing what was (or would be) changed.
     pub fn migrate(&self, dry_run: bool) -> Result<MigrateResult> {
-        let req_dir = self.base.join("requirements");
+        let req_dir = self.config.requirements_path(&self.base);
         if !req_dir.exists() {
-            return Err(Error::Config(
-                "No requirements/ directory found. Is this a req project?".to_string(),
-            ));
+            return Err(Error::Config(format!(
+                "No requirements directory found at {}. Is this a req project?",
+                req_dir.display()
+            )));
         }
 
         let adapter = MarkdownAdapter::new();
@@ -724,7 +835,10 @@ impl ReqEngine {
         let mut errors = Vec::new();
 
         for req in &requirements {
-            let path = MarkdownAdapter::get_requirement_path(&self.base, req);
+            let path = req
+                .source_file
+                .clone()
+                .unwrap_or_else(|| self.requirement_path(req));
 
             // Read the on-disk content and the re-serialised form.
             let original = match std::fs::read_to_string(&path) {
@@ -744,10 +858,8 @@ impl ReqEngine {
 
             if original != rewritten {
                 migrated.push(path.clone());
-                if !dry_run {
-                    if let Err(e) = std::fs::write(&path, &rewritten) {
-                        errors.push(format!("{}: {e}", path.display()));
-                    }
+                if !dry_run && let Err(e) = std::fs::write(&path, &rewritten) {
+                    errors.push(format!("{}: {e}", path.display()));
                 }
             }
         }
@@ -805,10 +917,12 @@ pub struct MigrateResult {
 /// Compute the SHA-256 hex digest of a file's contents.
 // REQ: LLR-0037
 fn sha256_file(path: &Path) -> Result<String> {
-    CodeScanner::hash_file(path).map_err(|_| Error::Io(std::io::Error::new(
-        std::io::ErrorKind::Other,
-        format!("failed to hash {}", path.display()),
-    )))
+    CodeScanner::hash_file(path).map_err(|_| {
+        Error::Io(std::io::Error::other(format!(
+            "failed to hash {}",
+            path.display()
+        )))
+    })
 }
 
 /// Return `path` as a forward-slash string relative to `base`.
@@ -842,4 +956,3 @@ pub struct ScanResult {
     pub undefined_refs: Vec<String>,
     pub missing_dirs: Vec<PathBuf>,
 }
-

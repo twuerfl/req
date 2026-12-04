@@ -14,8 +14,8 @@ use walkdir::WalkDir;
 
 /// Supported source file extensions
 const SOURCE_EXTENSIONS: &[&str] = &[
-    "c", "h", "cpp", "hpp", "cc", "cxx", "rs", "py", "java", "js", "ts", "go", "sh", "lua",
-    "rb", "php", "swift", "kt",
+    "c", "h", "cpp", "hpp", "cc", "cxx", "rs", "py", "java", "js", "ts", "go", "sh", "lua", "rb",
+    "php", "swift", "kt",
 ];
 
 /// Tag types we can detect
@@ -70,8 +70,7 @@ impl CodeScanner {
             id_regex: Regex::new(r"(HLR|LLR|TST)-(\d+)").expect("Invalid ID regex"),
             begin_req_regex: Regex::new(r"BEGIN-REQ:\s*([A-Z]+-\d+)")
                 .expect("Invalid BEGIN-REQ regex"),
-            end_req_regex: Regex::new(r"END-REQ:\s*([A-Z]+-\d+)")
-                .expect("Invalid END-REQ regex"),
+            end_req_regex: Regex::new(r"END-REQ:\s*([A-Z]+-\d+)").expect("Invalid END-REQ regex"),
         }
     }
 
@@ -97,25 +96,25 @@ impl CodeScanner {
         for (idx, &line) in lines.iter().enumerate() {
             let line_num = idx + 1;
 
-            if let Some(cap) = self.begin_req_regex.captures(line) {
-                if let Some(id_match) = cap.get(1) {
-                    open_blocks.insert(id_match.as_str().to_string(), line_num);
-                }
+            if let Some(cap) = self.begin_req_regex.captures(line)
+                && let Some(id_match) = cap.get(1)
+            {
+                open_blocks.insert(id_match.as_str().to_string(), line_num);
             }
 
-            if let Some(cap) = self.end_req_regex.captures(line) {
-                if let Some(id_match) = cap.get(1) {
-                    let req_id = id_match.as_str().to_string();
-                    if let Some(start_line) = open_blocks.remove(&req_id) {
-                        tags.push(FoundTag {
-                            req_id,
-                            tag_type: TagType::Req,
-                            line: start_line,
-                            line_end: Some(line_num),
-                            criterion_index: None,
-                            symbol: None,
-                        });
-                    }
+            if let Some(cap) = self.end_req_regex.captures(line)
+                && let Some(id_match) = cap.get(1)
+            {
+                let req_id = id_match.as_str().to_string();
+                if let Some(start_line) = open_blocks.remove(&req_id) {
+                    tags.push(FoundTag {
+                        req_id,
+                        tag_type: TagType::Req,
+                        line: start_line,
+                        line_end: Some(line_num),
+                        criterion_index: None,
+                        symbol: None,
+                    });
                 }
             }
 
@@ -164,8 +163,7 @@ impl CodeScanner {
                 // cover the entire function body so coverage scoring measures real
                 // line hits rather than just the always-executed fn signature.
                 if sym.is_some() {
-                    tag.line_end = find_function_end(&lines, exec_line)
-                        .map(|closing| closing + 1); // store exclusive upper bound
+                    tag.line_end = find_function_end(&lines, exec_line).map(|closing| closing + 1); // store exclusive upper bound
                 }
                 tag.symbol = sym;
             }
@@ -208,17 +206,17 @@ impl CodeScanner {
         for cap in self.criterion_regex.captures_iter(line) {
             let req_id = cap.get(1).map(|m| m.as_str().to_string());
             let index = cap.get(2).and_then(|m| m.as_str().parse::<usize>().ok());
-            if let (Some(req_id), Some(index)) = (req_id, index) {
-                if index > 0 {
-                    tags.push(FoundTag {
-                        req_id,
-                        tag_type: TagType::Criterion,
-                        line: line_num,
-                        line_end: None,
-                        criterion_index: Some(index),
-                        symbol: None,
-                    });
-                }
+            if let (Some(req_id), Some(index)) = (req_id, index)
+                && index > 0
+            {
+                tags.push(FoundTag {
+                    req_id,
+                    tag_type: TagType::Criterion,
+                    line: line_num,
+                    line_end: None,
+                    criterion_index: Some(index),
+                    symbol: None,
+                });
             }
         }
     }
@@ -339,7 +337,10 @@ fn is_lookahead_skip_line(line: &str) -> bool {
         return true;
     }
     // Declaration-only forms with visibility prefix
-    for kw in &["struct ", "enum ", "trait ", "mod ", "use ", "type ", "const ", "static ", "impl ", "extern "] {
+    for kw in &[
+        "struct ", "enum ", "trait ", "mod ", "use ", "type ", "const ", "static ", "impl ",
+        "extern ",
+    ] {
         if no_vis.starts_with(kw) {
             return true;
         }
@@ -358,8 +359,19 @@ fn find_executable_line(lines: &[&str], from_line: usize) -> Option<(usize, Opti
     let start_idx = from_line; // from_line is 1-based → first line after tag is index from_line
     let end_idx = (start_idx + MAX_LOOKAHEAD).min(lines.len());
 
-    for idx in start_idx..end_idx {
-        let line = lines[idx];
+    // Open `[` count of an attribute spanning several lines, e.g. a
+    // rustfmt-wrapped `#[tool(\n description = "..."\n)]`.
+    let mut attr_depth: i32 = 0;
+    for (idx, line) in lines.iter().enumerate().take(end_idx).skip(start_idx) {
+        if attr_depth > 0 {
+            attr_depth += bracket_delta(line);
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#[") || trimmed.starts_with("#![") {
+            attr_depth = bracket_delta(line).max(0);
+            continue;
+        }
         if is_lookahead_skip_line(line) {
             continue;
         }
@@ -368,6 +380,53 @@ fn find_executable_line(lines: &[&str], from_line: usize) -> Option<(usize, Opti
         return Some((idx + 1, symbol)); // convert back to 1-based
     }
     None
+}
+
+/// Net change in `[`/`]` nesting on `line`, ignoring brackets inside string
+/// and char literals and after a `//` comment.
+// REQ: LLR-0002
+fn bracket_delta(line: &str) -> i32 {
+    let mut delta = 0;
+    let mut in_str = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_str {
+            match ch {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '\'' => {
+                // Skip a char literal like '[' or '\]'; lifetimes have no
+                // closing quote and are left untouched.
+                let mut probe = chars.clone();
+                let lit_len = match probe.next() {
+                    Some('\\') => {
+                        probe.next();
+                        2
+                    }
+                    Some(_) => 1,
+                    None => 0,
+                };
+                if lit_len > 0 && probe.next() == Some('\'') {
+                    for _ in 0..=lit_len {
+                        chars.next();
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'/') => break,
+            '[' => delta += 1,
+            ']' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 /// Find the 1-based line number of the closing brace that ends the function
@@ -400,7 +459,14 @@ fn find_function_end(lines: &[&str], fn_line: usize) -> Option<usize> {
 fn extract_fn_name(line: &str) -> Option<String> {
     let mut rest = line.trim();
     // Strip known leading modifiers
-    for prefix in &["pub(crate)", "pub(super)", "pub", "async", "unsafe", "extern"] {
+    for prefix in &[
+        "pub(crate)",
+        "pub(super)",
+        "pub",
+        "async",
+        "unsafe",
+        "extern",
+    ] {
         rest = rest.trim_start_matches(prefix).trim();
     }
     if let Some(after_fn) = rest.strip_prefix("fn ") {

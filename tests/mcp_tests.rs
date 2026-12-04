@@ -3,7 +3,7 @@
 // REQ: LLR-0025
 // VERIFIES: LLR-0025
 
-use req_engine::{Requirement, RequirementType, ReqEngine};
+use req_engine::{ReqEngine, Requirement, RequirementType};
 use req_mcp::server::{
     AuditCoverageInput, AuditExportContextInput, AuditMutationInput, CreateRequirementInput,
     ExportInput, IdInput, ImportAiInput, ImportInput, ListInput, MigrateInput, OptionalIdInput,
@@ -21,12 +21,19 @@ fn make_engine(dir: &TempDir) -> ReqEngine {
     ReqEngine::init(base, Some("test")).unwrap();
     let engine = ReqEngine::open(base).unwrap();
 
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Top-Level".to_string());
-    engine.cache().upsert_requirement(&hlr).unwrap();
-
-    let mut llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Low-Level".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Top-Level".to_string(),
+    );
+    let mut llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Low-Level".to_string(),
+    );
     llr.parent = Some("HLR-0001".to_string());
-    engine.cache().upsert_requirement(&llr).unwrap();
+    // Requirement files are authoritative, so the fixture writes them too.
+    engine.store_requirements(&[hlr, llr]).unwrap();
 
     engine
 }
@@ -97,7 +104,10 @@ fn test_mcp_tool_list_type_filter() {
     let server = ReqServer::new(make_engine(&dir));
 
     let result = server
-        .req_list(Parameters(ListInput { r#type: Some("hlr".to_string()), status: None }))
+        .req_list(Parameters(ListInput {
+            r#type: Some("hlr".to_string()),
+            status: None,
+        }))
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     let arr = json.as_array().unwrap();
@@ -114,16 +124,30 @@ fn test_mcp_tool_list_status_filter() {
 
     // Both seeded requirements default to RequirementStatus::Draft (Requirement::new uses Draft)
     let draft = server
-        .req_list(Parameters(ListInput { r#type: None, status: Some("draft".to_string()) }))
+        .req_list(Parameters(ListInput {
+            r#type: None,
+            status: Some("draft".to_string()),
+        }))
         .unwrap();
     let draft_arr = serde_json::from_str::<serde_json::Value>(&ok_text(draft)).unwrap();
-    assert_eq!(draft_arr.as_array().unwrap().len(), 2, "both reqs should be draft");
+    assert_eq!(
+        draft_arr.as_array().unwrap().len(),
+        2,
+        "both reqs should be draft"
+    );
 
     let approved = server
-        .req_list(Parameters(ListInput { r#type: None, status: Some("approved".to_string()) }))
+        .req_list(Parameters(ListInput {
+            r#type: None,
+            status: Some("approved".to_string()),
+        }))
         .unwrap();
     let approved_arr = serde_json::from_str::<serde_json::Value>(&ok_text(approved)).unwrap();
-    assert_eq!(approved_arr.as_array().unwrap().len(), 0, "no approved reqs");
+    assert_eq!(
+        approved_arr.as_array().unwrap().len(),
+        0,
+        "no approved reqs"
+    );
 }
 
 // ── TC-004: req_check ─────────────────────────────────────────────────────
@@ -150,7 +174,10 @@ fn test_mcp_tool_export_json() {
     let server = ReqServer::new(make_engine(&dir));
 
     let result = server
-        .req_export(Parameters(ExportInput { format: "json".to_string(), id: None }))
+        .req_export(Parameters(ExportInput {
+            format: "json".to_string(),
+            id: None,
+        }))
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     assert!(json.is_array(), "json export should return an array");
@@ -165,11 +192,20 @@ fn test_mcp_tool_export_ai_context() {
     let server = ReqServer::new(make_engine(&dir));
 
     let result = server
-        .req_export(Parameters(ExportInput { format: "ai-context".to_string(), id: None }))
+        .req_export(Parameters(ExportInput {
+            format: "ai-context".to_string(),
+            id: None,
+        }))
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
-    assert!(json.get("requirements").is_some(), "ai-context must have requirements key");
-    assert!(json.get("coverage").is_some(), "ai-context must have coverage key");
+    assert!(
+        json.get("requirements").is_some(),
+        "ai-context must have requirements key"
+    );
+    assert!(
+        json.get("coverage").is_some(),
+        "ai-context must have coverage key"
+    );
 }
 
 // ── TC-006: resources ─────────────────────────────────────────────────────
@@ -193,7 +229,9 @@ fn test_mcp_resource_requirements_type() {
     let dir = TempDir::new().unwrap();
     let server = ReqServer::new(make_engine(&dir));
 
-    let json_str = server.dispatch_resource_pub("req://requirements/hlr").unwrap();
+    let json_str = server
+        .dispatch_resource_pub("req://requirements/hlr")
+        .unwrap();
     let json: serde_json::Value = serde_json::from_str(&json_str).unwrap();
     let arr = json.as_array().unwrap();
     assert_eq!(arr.len(), 1);
@@ -269,7 +307,10 @@ fn test_mcp_audit_coverage_valid_report() {
 
     let text = ok_text(result);
     let scores: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert!(scores.is_array(), "req_audit_coverage must return a JSON array");
+    assert!(
+        scores.is_array(),
+        "req_audit_coverage must return a JSON array"
+    );
 }
 
 /// TC-007b: req_audit_coverage returns an error when the report file is missing.
@@ -282,7 +323,11 @@ fn test_mcp_audit_coverage_missing_file_errors() {
 
     let err = server
         .req_audit_coverage(Parameters(AuditCoverageInput {
-            report: dir.path().join("no-such-file.json").to_string_lossy().into_owned(),
+            report: dir
+                .path()
+                .join("no-such-file.json")
+                .to_string_lossy()
+                .into_owned(),
         }))
         .unwrap_err();
 
@@ -441,7 +486,10 @@ fn test_mcp_import_ai() {
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     let imported = json["imported"].as_array().unwrap();
     assert_eq!(imported.len(), 1);
-    assert_eq!(imported[0]["status"], "draft", "AI imports must be forced to draft");
+    assert_eq!(
+        imported[0]["status"], "draft",
+        "AI imports must be forced to draft"
+    );
     assert_eq!(imported[0]["parent"], "HLR-0001");
 }
 
@@ -472,12 +520,14 @@ fn test_mcp_import_ai_dry_run() {
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     assert_eq!(json["imported"].as_array().unwrap().len(), 1);
-    // The requirement should not have been written to disk
-    let req_dir = dir.path().join("requirements/llr");
-    let files: Vec<_> = std::fs::read_dir(&req_dir)
-        .map(|it| it.filter_map(|e| e.ok()).collect())
-        .unwrap_or_default();
-    assert!(files.is_empty(), "dry-run should not write files");
+    // The suggested requirement should not have been written to disk
+    let id = json["imported"][0]["id"].as_str().unwrap();
+    let file = dir.path().join(format!("requirements/llr/{id}.md"));
+    assert!(
+        !file.exists(),
+        "dry-run should not write {}",
+        file.display()
+    );
 }
 
 // ── TC-012: req_migrate ────────────────────────────────────────────────────
@@ -512,7 +562,10 @@ fn test_mcp_audit_triviality() {
         .req_audit_triviality(Parameters(OptionalIdInput { id: None }))
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
-    assert!(json.is_array(), "req_audit_triviality must return a JSON array");
+    assert!(
+        json.is_array(),
+        "req_audit_triviality must return a JSON array"
+    );
 }
 
 // ── TC-014: req_audit_criteria ─────────────────────────────────────────────
@@ -526,7 +579,9 @@ fn test_mcp_audit_criteria() {
     let server = ReqServer::new(make_engine(&dir));
 
     let result = server
-        .req_audit_criteria(Parameters(IdInput { id: "LLR-0001".to_string() }))
+        .req_audit_criteria(Parameters(IdInput {
+            id: "LLR-0001".to_string(),
+        }))
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     assert_eq!(json["req_id"], "LLR-0001");
@@ -555,7 +610,10 @@ fn test_mcp_audit_mutation() {
         }))
         .unwrap();
     let val: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
-    assert!(val.get("scores").is_some(), "MutationReport should have a scores field");
+    assert!(
+        val.get("scores").is_some(),
+        "MutationReport should have a scores field"
+    );
 }
 
 /// TC-015b: req_audit_mutation errors on a missing report file.
@@ -624,7 +682,10 @@ fn test_mcp_check_provenance() {
 
     let result = server.req_check_provenance().unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
-    assert!(json.is_array(), "req_check_provenance must return a JSON array");
+    assert!(
+        json.is_array(),
+        "req_check_provenance must return a JSON array"
+    );
 }
 
 // ── TC-019: req_init ───────────────────────────────────────────────────────
@@ -678,5 +739,8 @@ fn test_mcp_export_markdown() {
         }))
         .unwrap();
     let text = ok_text(result);
-    assert!(text.contains("HLR-0001"), "markdown export should contain the ID");
+    assert!(
+        text.contains("HLR-0001"),
+        "markdown export should contain the ID"
+    );
 }

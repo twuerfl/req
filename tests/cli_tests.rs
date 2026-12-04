@@ -27,7 +27,10 @@ fn req() -> Command {
 }
 
 fn help_output() -> String {
-    let out = req().arg("--help").output().expect("failed to run req --help");
+    let out = req()
+        .arg("--help")
+        .output()
+        .expect("failed to run req --help");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -75,7 +78,10 @@ fn help_lists_all_commands() {
 fn help_contains_global_flags() {
     let help = help_output();
     assert!(help.contains("--base"), "`req --help` missing --base flag");
-    assert!(help.contains("--format"), "`req --help` missing --format flag");
+    assert!(
+        help.contains("--format"),
+        "`req --help` missing --format flag"
+    );
 }
 
 /// TC-003 — Global --strict flag is present in `req --help`.
@@ -83,7 +89,10 @@ fn help_contains_global_flags() {
 #[test]
 fn help_contains_strict_flag() {
     let help = help_output();
-    assert!(help.contains("--strict"), "`req --help` missing --strict flag");
+    assert!(
+        help.contains("--strict"),
+        "`req --help` missing --strict flag"
+    );
 }
 
 /// TC-004 — `req audit --help` lists all 6 audit subcommands.
@@ -167,10 +176,18 @@ fn validate_clean_project_returns_no_issues() {
     let (engine, _dir) = make_engine();
 
     // HLR → LLR chain
-    let hlr = Requirement::new("HLR-CI-01".to_string(), RequirementType::Hlr, "CI HLR".to_string());
+    let hlr = Requirement::new(
+        "HLR-CI-01".to_string(),
+        RequirementType::Hlr,
+        "CI HLR".to_string(),
+    );
     engine.cache().upsert_requirement(&hlr).unwrap();
 
-    let mut llr = Requirement::new("LLR-CI-01".to_string(), RequirementType::Llr, "CI LLR".to_string());
+    let mut llr = Requirement::new(
+        "LLR-CI-01".to_string(),
+        RequirementType::Llr,
+        "CI LLR".to_string(),
+    );
     llr.parent = Some("HLR-CI-01".to_string());
     llr.status = RequirementStatus::Approved;
     engine.cache().upsert_requirement(&llr).unwrap();
@@ -207,7 +224,11 @@ fn validate_broken_link_returns_error_issue() {
     let (engine, _dir) = make_engine();
 
     // LLR references a parent that was never created → llr_missing_parent → Error
-    let mut llr = Requirement::new("LLR-CI-02".to_string(), RequirementType::Llr, "Broken LLR".to_string());
+    let mut llr = Requirement::new(
+        "LLR-CI-02".to_string(),
+        RequirementType::Llr,
+        "Broken LLR".to_string(),
+    );
     llr.parent = Some("HLR-DOES-NOT-EXIST".to_string());
     engine.cache().upsert_requirement(&llr).unwrap();
 
@@ -241,16 +262,28 @@ fn validate_warning_issue_is_not_error_severity() {
     let (engine, _dir) = make_engine();
 
     // An HLR with no LLR child generates a Warning, not an Error
-    let hlr = Requirement::new("HLR-CI-03".to_string(), RequirementType::Hlr, "Warning HLR".to_string());
+    let hlr = Requirement::new(
+        "HLR-CI-03".to_string(),
+        RequirementType::Hlr,
+        "Warning HLR".to_string(),
+    );
     engine.cache().upsert_requirement(&hlr).unwrap();
 
     let issues = engine.validate().unwrap();
 
     let has_warning = issues.iter().any(|i| i.severity == Severity::Warning);
-    assert!(has_warning, "expected at least one Warning issue, got: {:?}", issues);
+    assert!(
+        has_warning,
+        "expected at least one Warning issue, got: {:?}",
+        issues
+    );
 
     let has_error = issues.iter().any(|i| i.severity == Severity::Error);
-    assert!(!has_error, "no Error-severity issues expected for warning-only scenario, got: {:?}", issues);
+    assert!(
+        !has_error,
+        "no Error-severity issues expected for warning-only scenario, got: {:?}",
+        issues
+    );
 }
 
 // ── TST-0029: Pre-commit hook tests ──────────────────────────────────────────
@@ -265,7 +298,10 @@ fn hook_install_creates_pre_commit_file() {
     install_hook_in(dir.path(), false).expect("install_hook_in should succeed");
 
     let hook_path = dir.path().join(".git").join("hooks").join("pre-commit");
-    assert!(hook_path.exists(), ".git/hooks/pre-commit should exist after install");
+    assert!(
+        hook_path.exists(),
+        ".git/hooks/pre-commit should exist after install"
+    );
 
     let content = std::fs::read_to_string(&hook_path).unwrap();
     assert!(!content.is_empty(), "hook file should be non-empty");
@@ -282,7 +318,10 @@ fn hook_uninstall_removes_pre_commit_file() {
     uninstall_hook_in(dir.path()).expect("uninstall_hook_in should succeed");
 
     let hook_path = dir.path().join(".git").join("hooks").join("pre-commit");
-    assert!(!hook_path.exists(), ".git/hooks/pre-commit should be gone after uninstall");
+    assert!(
+        !hook_path.exists(),
+        ".git/hooks/pre-commit should be gone after uninstall"
+    );
 }
 
 /// TC-003 — uninstall when no hook file exists returns Ok (no panic).
@@ -293,7 +332,11 @@ fn hook_uninstall_absent_file_is_safe() {
     std::fs::create_dir_all(dir.path().join(".git").join("hooks")).unwrap();
 
     let result = uninstall_hook_in(dir.path());
-    assert!(result.is_ok(), "uninstall with no hook present should return Ok, got: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "uninstall with no hook present should return Ok, got: {:?}",
+        result
+    );
 }
 
 /// TC-004 — install with strict=true writes --strict into the hook content.

@@ -35,10 +35,22 @@ void test_adc() {
     let tags = scanner.scan_file(temp_file.path()).unwrap();
 
     assert_eq!(tags.len(), 4);
-    assert!(tags.iter().any(|t| t.req_id == "LLR-0001" && t.tag_type == TagType::Req));
-    assert!(tags.iter().any(|t| t.req_id == "LLR-0002" && t.tag_type == TagType::Req));
-    assert!(tags.iter().any(|t| t.req_id == "LLR-0003" && t.tag_type == TagType::Req));
-    assert!(tags.iter().any(|t| t.req_id == "TST-0035" && t.tag_type == TagType::Verifies));
+    assert!(
+        tags.iter()
+            .any(|t| t.req_id == "LLR-0001" && t.tag_type == TagType::Req)
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.req_id == "LLR-0002" && t.tag_type == TagType::Req)
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.req_id == "LLR-0003" && t.tag_type == TagType::Req)
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.req_id == "TST-0035" && t.tag_type == TagType::Verifies)
+    );
 }
 
 /// Test requirement ID validation
@@ -74,16 +86,16 @@ fn export_requirement() {
     let mut temp_file = NamedTempFile::new().unwrap();
     temp_file.write_all(code.as_bytes()).unwrap();
     temp_file.flush().unwrap();
-    
+
     let tags = scanner.scan_file(temp_file.path()).unwrap();
 
     assert_eq!(tags.len(), 2);
-    
+
     // Check first block
     let llr_16 = tags.iter().find(|t| t.req_id == "LLR-0016").unwrap();
     assert_eq!(llr_16.line, 1);
     assert_eq!(llr_16.line_end, Some(7));
-    
+
     // Check second block
     let llr_17 = tags.iter().find(|t| t.req_id == "LLR-0017").unwrap();
     assert_eq!(llr_17.line, 9);
@@ -108,17 +120,17 @@ void block_impl() {
     let mut temp_file = NamedTempFile::new().unwrap();
     temp_file.write_all(code.as_bytes()).unwrap();
     temp_file.flush().unwrap();
-    
+
     let tags = scanner.scan_file(temp_file.path()).unwrap();
 
     assert_eq!(tags.len(), 2);
-    
+
     // Single line tag — lookahead advances from comment line 2 to executable line 3.
     // void syntax has no `fn` keyword so no function-end extension.
     let single = tags.iter().find(|t| t.req_id == "LLR-0001").unwrap();
     assert_eq!(single.line, 3);
     assert_eq!(single.line_end, None);
-    
+
     // Block tag
     let block = tags.iter().find(|t| t.req_id == "LLR-0002").unwrap();
     assert_eq!(block.line, 5);
@@ -139,7 +151,7 @@ fn unclosed_function() {
     let mut temp_file = NamedTempFile::new().unwrap();
     temp_file.write_all(code.as_bytes()).unwrap();
     temp_file.flush().unwrap();
-    
+
     let tags = scanner.scan_file(temp_file.path()).unwrap();
 
     // Should treat as single-line tag. Lookahead advances from the BEGIN comment
@@ -165,9 +177,40 @@ fn some_function() {
     let mut temp_file = NamedTempFile::new().unwrap();
     temp_file.write_all(code.as_bytes()).unwrap();
     temp_file.flush().unwrap();
-    
+
     let tags = scanner.scan_file(temp_file.path()).unwrap();
 
     // Orphan END-REQ should be ignored
     assert_eq!(tags.len(), 0);
+}
+
+/// A rustfmt-wrapped multi-line attribute between the tag and the `fn` (with
+/// brackets inside its string) is skipped, so the tag still covers the body.
+// VERIFIES: LLR-0002
+#[test]
+fn test_lookahead_skips_multiline_attribute() {
+    let code = r#"impl S {
+    // REQ: LLR-0025
+    /// Doc comment.
+    #[tool(
+        description = "Parse a [report] and ] return scores."
+    )]
+    pub fn req_audit_coverage(
+        &self,
+    ) -> Result<(), ()> {
+        let x = [1, 2];
+        Ok(())
+    }
+}
+"#;
+    let mut file = NamedTempFile::with_suffix(".rs").unwrap();
+    file.write_all(code.as_bytes()).unwrap();
+    let tags = CodeScanner::new().scan_file(file.path()).unwrap();
+    let tag = tags
+        .iter()
+        .find(|t| t.req_id == "LLR-0025" && t.tag_type == TagType::Req)
+        .unwrap();
+    assert_eq!(tag.symbol.as_deref(), Some("req_audit_coverage"));
+    assert_eq!(tag.line, 7, "anchor must be the fn line");
+    assert_eq!(tag.line_end, Some(13), "exclusive end after closing brace");
 }

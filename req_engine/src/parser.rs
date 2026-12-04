@@ -25,9 +25,9 @@ pub fn parse_requirement_file(path: &Path) -> Result<Requirement> {
 
     if md_adapter.can_handle(path) {
         let mut requirements = md_adapter.read(path)?;
-        return requirements.pop().ok_or_else(|| {
-            Error::Parse(format!("No requirement found in {}", path.display()))
-        });
+        return requirements
+            .pop()
+            .ok_or_else(|| Error::Parse(format!("No requirement found in {}", path.display())));
     }
 
     Err(Error::Parse(format!(

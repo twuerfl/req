@@ -93,41 +93,39 @@ pub fn analyse_code_ref(
     }
 
     // P2 — stub body (only for non-test files)
-    if !is_test_ctx {
-        if let Some(body) = find_function_body(span) {
-            if is_stub_body(body) {
-                let severity = if has_allow_dead_code {
-                    FindingSeverity::Info
-                } else {
-                    FindingSeverity::Warning
-                };
-                findings.push(TrivialityFinding {
-                    req_id: req_id.to_string(),
-                    file: path.to_path_buf(),
-                    line,
-                    pattern: TrivialityPattern::StubBody,
-                    severity,
-                    matched_text: body
-                        .iter()
-                        .find(|l| !l.trim().is_empty())
-                        .copied()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                });
-            }
+    if !is_test_ctx && let Some(body) = find_function_body(span) {
+        if is_stub_body(body) {
+            let severity = if has_allow_dead_code {
+                FindingSeverity::Info
+            } else {
+                FindingSeverity::Warning
+            };
+            findings.push(TrivialityFinding {
+                req_id: req_id.to_string(),
+                file: path.to_path_buf(),
+                line,
+                pattern: TrivialityPattern::StubBody,
+                severity,
+                matched_text: body
+                    .iter()
+                    .find(|l| !l.trim().is_empty())
+                    .copied()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            });
+        }
 
-            // P4 — single literal return
-            if let Some(lit) = detect_single_literal_return(body) {
-                findings.push(TrivialityFinding {
-                    req_id: req_id.to_string(),
-                    file: path.to_path_buf(),
-                    line,
-                    pattern: TrivialityPattern::SingleLiteralReturn,
-                    severity: FindingSeverity::Warning,
-                    matched_text: lit,
-                });
-            }
+        // P4 — single literal return
+        if let Some(lit) = detect_single_literal_return(body) {
+            findings.push(TrivialityFinding {
+                req_id: req_id.to_string(),
+                file: path.to_path_buf(),
+                line,
+                pattern: TrivialityPattern::SingleLiteralReturn,
+                severity: FindingSeverity::Warning,
+                matched_text: lit,
+            });
         }
     }
 
@@ -172,9 +170,8 @@ fn count_substantive_lines(span: &[&str]) -> usize {
 }
 
 fn span_has_assertion(span: &[&str]) -> bool {
-    span.iter().any(|l| {
-        l.contains("assert!") || l.contains("assert_eq!") || l.contains("assert_ne!")
-    })
+    span.iter()
+        .any(|l| l.contains("assert!") || l.contains("assert_eq!") || l.contains("assert_ne!"))
 }
 
 fn span_has_function_call(span: &[&str]) -> bool {
@@ -239,7 +236,11 @@ fn is_stub_body(body: &[&str]) -> bool {
         "unreachable!()",
     ];
     substantive.iter().all(|line| {
-        let t = line.trim().trim_start_matches('{').trim_end_matches('}').trim();
+        let t = line
+            .trim()
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+            .trim();
         stub_patterns.iter().any(|p| t.contains(p)) || t == "{" || t == "}" || t.is_empty()
     })
 }
@@ -256,92 +257,12 @@ fn detect_single_literal_return(body: &[&str]) -> Option<String> {
         .trim_end_matches('}')
         .trim();
     let literals = ["true", "false", "0", "1", "\"\"", "None", "vec![]"];
-    if literals.iter().any(|lit| t == *lit || t == &format!("{lit};")) {
+    if literals
+        .iter()
+        .any(|lit| t == *lit || t == format!("{lit};"))
+    {
         Some(t.to_string())
     } else {
         None
-    }
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use tempfile::NamedTempFile;
-
-    fn write_temp(content: &str) -> NamedTempFile {
-        let mut f = NamedTempFile::new().unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        f
-    }
-
-    #[test]
-    fn detects_tautological_assert() {
-        let f = write_temp("// VERIFIES: LLR-0001\n#[test]\nfn t() { assert!(true); }\n");
-        let findings = analyse_code_ref(f.path(), 1, Some(3), "LLR-0001").unwrap();
-        assert!(
-            findings
-                .iter()
-                .any(|f| f.pattern == TrivialityPattern::TautologicalAssertion),
-            "expected TautologicalAssertion, got: {findings:?}"
-        );
-        assert!(findings.iter().any(|f| f.severity == FindingSeverity::Error));
-    }
-
-    #[test]
-    fn detects_zero_substantive_lines() {
-        let f = write_temp("// REQ: LLR-0001\n\n// just a comment\n");
-        let findings = analyse_code_ref(f.path(), 1, Some(3), "LLR-0001").unwrap();
-        assert!(
-            findings
-                .iter()
-                .any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
-            "expected ZeroSubstantiveLines"
-        );
-    }
-
-    #[test]
-    fn legitimate_function_no_findings() {
-        let f = write_temp(
-            "// REQ: LLR-0001\nfn add(a: i32, b: i32) -> i32 {\n    let result = a + b;\n    if result > 100 { return 100; }\n    result\n}\n",
-        );
-        let findings = analyse_code_ref(f.path(), 1, Some(6), "LLR-0001").unwrap();
-        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
-    }
-
-    #[test]
-    fn detects_stub_body() {
-        let f = write_temp("// REQ: LLR-0001\nfn foo() -> Result<()> {\n    Ok(())\n}\n");
-        let findings = analyse_code_ref(f.path(), 1, Some(4), "LLR-0001").unwrap();
-        assert!(
-            findings.iter().any(|f| f.pattern == TrivialityPattern::StubBody),
-            "expected StubBody"
-        );
-        assert!(findings.iter().any(|f| f.severity == FindingSeverity::Warning));
-    }
-
-    #[test]
-    fn skips_examples_directory() {
-        use std::path::PathBuf;
-        let fake_path = PathBuf::from("/project/examples/demo.rs");
-        let findings = analyse_code_ref(&fake_path, 1, Some(3), "LLR-0001");
-        // Either Ok(empty) or Io error from missing file — either way no findings
-        assert!(findings.unwrap_or_default().is_empty());
-    }
-
-    #[test]
-    fn allow_dead_code_downgrades_stub_to_info() {
-        let f = write_temp(
-            "#[allow(dead_code)]\n// REQ: LLR-0001\nfn foo() {\n    Ok(())\n}\n",
-        );
-        let findings = analyse_code_ref(f.path(), 2, Some(5), "LLR-0001").unwrap();
-        let stub = findings
-            .iter()
-            .find(|f| f.pattern == TrivialityPattern::StubBody);
-        if let Some(s) = stub {
-            assert_eq!(s.severity, FindingSeverity::Info);
-        }
-        // If no StubBody finding at all that's also acceptable (body has Ok(()) which could be caught by other checks)
     }
 }

@@ -42,12 +42,12 @@ pub mod scanner;
 pub mod trace;
 
 pub use engine::{MigrateResult, ReqEngine, ScanResult};
-pub use trace::{ImpactResult, Severity, TraceGaps, ValidationIssue};
 pub use error::{Error, Result};
+pub use trace::{ImpactResult, Severity, TraceGaps, ValidationIssue};
 
 // Re-export req_lib types so dependents need only one import
 pub use req_lib::{
-    AiExport, AuditBundle, CodeRef, Coverage, CriteriaReport, FindingSeverity,
-    IndependenceResult, Link, LinkType, LineCoverageScore, MutationReport, Requirement,
-    RequirementStatus, RequirementType, SCHEMA_VERSION, TrivialityReport,
+    AiExport, AuditBundle, CodeRef, Coverage, CriteriaReport, FindingSeverity, IndependenceResult,
+    LineCoverageScore, Link, LinkType, MutationReport, Requirement, RequirementStatus,
+    RequirementType, SCHEMA_VERSION, TrivialityReport,
 };

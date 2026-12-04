@@ -6,8 +6,10 @@
 use crate::error::engine_err;
 use req_engine::ai_import::ImportOptions;
 use req_engine::provenance;
-use req_engine::{RequirementStatus, RequirementType, ReqEngine};
+use req_engine::{ReqEngine, RequirementStatus, RequirementType};
+use rmcp::model::{CallToolResult, Content, ErrorData};
 use rmcp::{
+    RoleServer, ServerHandler,
     handler::server::router::tool::ToolRouter,
     handler::server::wrapper::Parameters,
     model::{
@@ -17,9 +19,8 @@ use rmcp::{
     },
     schemars::{self, JsonSchema},
     service::RequestContext,
-    tool, tool_handler, tool_router, RoleServer, ServerHandler,
+    tool, tool_handler, tool_router,
 };
-use rmcp::model::{CallToolResult, Content, ErrorData};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -197,7 +198,7 @@ impl ReqServer {
             .engine
             .lock()
             .map_err(|_| ErrorData::internal_error("engine mutex poisoned", None))?;
-        f(&*guard).map_err(engine_err)
+        f(&guard).map_err(engine_err)
     }
 
     /// Serialize a value to pretty JSON, mapping errors to ErrorData.
@@ -214,117 +215,181 @@ impl ReqServer {
 impl ReqServer {
     /// Scan source directories for REQ tags and update the traceability cache.
     #[tool(description = "Scan source directories for REQ tags and update the traceability cache")]
-    pub fn req_scan(&self, Parameters(input): Parameters<ScanInput>) -> Result<CallToolResult, ErrorData> {
+    pub fn req_scan(
+        &self,
+        Parameters(input): Parameters<ScanInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.scan(None, input.clear))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Get requirement coverage statistics.
-    #[tool(description = "Get coverage statistics: HLR→LLR coverage, LLR implementation and test coverage percentages")]
+    #[tool(
+        description = "Get coverage statistics: HLR→LLR coverage, LLR implementation and test coverage percentages"
+    )]
     pub fn req_coverage(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.coverage())?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Find all traceability gaps (including import staleness).
-    #[tool(description = "Find all traceability gaps: HLRs without LLRs, LLRs without code refs, undefined IDs, import staleness, etc.")]
+    #[tool(
+        description = "Find all traceability gaps: HLRs without LLRs, LLRs without code refs, undefined IDs, import staleness, etc."
+    )]
     pub fn req_gaps(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.gaps_full())?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Validate all traceability links and return any issues.
     #[tool(description = "Validate all requirement links and return a list of errors and warnings")]
     pub fn req_check(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.validate())?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Get the full trace tree for a single requirement.
-    #[tool(description = "Get the full trace tree (parents, children, code refs, tests) for a requirement ID")]
-    pub fn req_trace(&self, Parameters(input): Parameters<IdInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Get the full trace tree (parents, children, code refs, tests) for a requirement ID"
+    )]
+    pub fn req_trace(
+        &self,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.trace_tree(&input.id))?;
         Ok(CallToolResult::success(vec![Content::text(result)]))
     }
 
     /// Run impact analysis for a requirement.
-    #[tool(description = "Impact analysis: given a requirement ID, return all affected requirements, files, and tests")]
-    pub fn req_impact(&self, Parameters(input): Parameters<IdInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Impact analysis: given a requirement ID, return all affected requirements, files, and tests"
+    )]
+    pub fn req_impact(
+        &self,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.impact(&input.id))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// List requirements, optionally filtered by type and/or status.
-    #[tool(description = "List requirements filtered by type (hlr/llr/tst) and/or status (draft/approved/deprecated/rejected)")]
-    pub fn req_list(&self, Parameters(input): Parameters<ListInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List requirements filtered by type (hlr/llr/tst) and/or status (draft/approved/deprecated/rejected)"
+    )]
+    pub fn req_list(
+        &self,
+        Parameters(input): Parameters<ListInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let type_filter = input.r#type.as_deref().and_then(RequirementType::from_str);
         let mut reqs = self.with_engine(|e| e.list_requirements(type_filter))?;
         if let Some(status_str) = &input.status {
             let s = status_str.to_lowercase();
             reqs.retain(|r| r.status.as_str() == s);
         }
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&reqs)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &reqs,
+        )?)]))
     }
 
     /// Export requirements in the requested format.
-    #[tool(description = "Export requirements as JSON, ai-context, or markdown. Optional `id` exports a single requirement.")]
-    pub fn req_export(&self, Parameters(input): Parameters<ExportInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Export requirements as JSON, ai-context, or markdown. Optional `id` exports a single requirement."
+    )]
+    pub fn req_export(
+        &self,
+        Parameters(input): Parameters<ExportInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.export(&input.format, input.id.as_deref()))?;
         Ok(CallToolResult::success(vec![Content::text(result)]))
     }
 
     // REQ: LLR-0025
     /// Parse a `cargo llvm-cov --json` report and return per-LLR line-hit scores.
-    #[tool(description = "Parse a cargo llvm-cov --json report and return per-LLR/TST line-hit percentages. Pass the path to the JSON file produced by `cargo llvm-cov --json --output-path <file>`.")]
-    pub fn req_audit_coverage(&self, Parameters(input): Parameters<AuditCoverageInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Parse a cargo llvm-cov --json report and return per-LLR/TST line-hit percentages. Pass the path to the JSON file produced by `cargo llvm-cov --json --output-path <file>`."
+    )]
+    pub fn req_audit_coverage(
+        &self,
+        Parameters(input): Parameters<AuditCoverageInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let report_path = std::path::Path::new(&input.report);
         let scores = self.with_engine(|e| e.audit_coverage(report_path))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&scores)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &scores,
+        )?)]))
     }
 
     /// Create a new requirement (HLR/LLR/TST) on disk and in the cache.
-    #[tool(description = "Create a new requirement. Requires type (hlr/llr/tst), title, optional parent ID, and status (default draft). Returns the created Requirement as JSON.")]
-    pub fn req_create_requirement(&self, Parameters(input): Parameters<CreateRequirementInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Create a new requirement. Requires type (hlr/llr/tst), title, optional parent ID, and status (default draft). Returns the created Requirement as JSON."
+    )]
+    pub fn req_create_requirement(
+        &self,
+        Parameters(input): Parameters<CreateRequirementInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let req_type = RequirementType::from_str(&input.r#type).ok_or_else(|| {
-            ErrorData::invalid_params(
-                format!("unknown requirement type: {}", input.r#type),
-                None,
-            )
+            ErrorData::invalid_params(format!("unknown requirement type: {}", input.r#type), None)
         })?;
         let status = RequirementStatus::from_str(&input.status).ok_or_else(|| {
-            ErrorData::invalid_params(
-                format!("unknown status: {}", input.status),
-                None,
-            )
+            ErrorData::invalid_params(format!("unknown status: {}", input.status), None)
         })?;
         let req = self.with_engine(|e| {
             e.create_requirement(req_type, &input.title, input.parent.as_deref(), status)
         })?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&req)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &req,
+        )?)]))
     }
 
     /// Remove a requirement from disk and/or the cache.
-    #[tool(description = "Remove a requirement by ID. `cache_only` purges cache entries without deleting the .md file. `force` skips the dependent-check. Returns the RemoveResult as JSON.")]
-    pub fn req_remove(&self, Parameters(input): Parameters<RemoveInput>) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| {
-            e.remove_requirement(&input.id, input.cache_only, input.force)
-        })?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+    #[tool(
+        description = "Remove a requirement by ID. `cache_only` purges cache entries without deleting the .md file; the next scan reloads it while the file exists. `force` skips the dependent-check. Returns the RemoveResult as JSON."
+    )]
+    pub fn req_remove(
+        &self,
+        Parameters(input): Parameters<RemoveInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result =
+            self.with_engine(|e| e.remove_requirement(&input.id, input.cache_only, input.force))?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Import requirements from a Markdown or JSON file.
-    #[tool(description = "Import requirements from a file. `format` is markdown (default) or json. Optional `provenance` records the origin for audit trails. Returns the imported requirements as JSON.")]
-    pub fn req_import(&self, Parameters(input): Parameters<ImportInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Import requirements from a file. `format` is markdown (default) or json. Optional `provenance` records the origin for audit trails. Returns the imported requirements as JSON."
+    )]
+    pub fn req_import(
+        &self,
+        Parameters(input): Parameters<ImportInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let path = PathBuf::from(&input.input);
-        let reqs = self.with_engine(|e| {
-            e.import(&path, &input.format, input.provenance.as_deref())
-        })?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&reqs)?)]))
+        let reqs =
+            self.with_engine(|e| e.import(&path, &input.format, input.provenance.as_deref()))?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &reqs,
+        )?)]))
     }
 
     /// Import AI-generated requirement suggestions (forced to draft status).
-    #[tool(description = "Import AI-generated requirement suggestions from a JSON file. All imported requirements are forced to draft status. `dry_run` validates without writing. Returns the ImportResult as JSON.")]
-    pub fn req_import_ai(&self, Parameters(input): Parameters<ImportAiInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Import AI-generated requirement suggestions from a JSON file. All imported requirements are forced to draft status. `dry_run` validates without writing. Returns the ImportResult as JSON."
+    )]
+    pub fn req_import_ai(
+        &self,
+        Parameters(input): Parameters<ImportAiInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let path = PathBuf::from(&input.input);
         let suggestions = req_engine::ai_import::load_suggestions(&path).map_err(engine_err)?;
         let options = ImportOptions {
@@ -333,41 +398,76 @@ impl ReqServer {
             source_path: Some(path),
         };
         let result = self.with_engine(|e| e.import_ai(suggestions, options))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Upgrade requirement files to the current schema format.
-    #[tool(description = "Re-write all requirement files to the current schema format. `dry_run` previews without writing. Returns the MigrateResult as JSON.")]
-    pub fn req_migrate(&self, Parameters(input): Parameters<MigrateInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Re-write all requirement files to the current schema format. `dry_run` previews without writing. Returns the MigrateResult as JSON."
+    )]
+    pub fn req_migrate(
+        &self,
+        Parameters(input): Parameters<MigrateInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.migrate(input.dry_run))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Run static triviality detection across all code refs for one LLR, or all LLRs.
-    #[tool(description = "Detect hollow/trivial implementations via static analysis. Optional `id` restricts to a single LLR. Returns an array of TrivialityReport as JSON.")]
-    pub fn req_audit_triviality(&self, Parameters(input): Parameters<OptionalIdInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Detect hollow/trivial implementations via static analysis. Optional `id` restricts to a single LLR. Returns an array of TrivialityReport as JSON."
+    )]
+    pub fn req_audit_triviality(
+        &self,
+        Parameters(input): Parameters<OptionalIdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let reports = self.with_engine(|e| e.audit_triviality(input.id.as_deref()))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&reports)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &reports,
+        )?)]))
     }
 
     /// Build an acceptance-criterion linkage report for a single LLR.
-    #[tool(description = "Check acceptance criterion linkage for an LLR. Returns a CriteriaReport with each criterion's linked status and test location as JSON.")]
-    pub fn req_audit_criteria(&self, Parameters(input): Parameters<IdInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Check acceptance criterion linkage for an LLR. Returns a CriteriaReport with each criterion's linked status and test location as JSON."
+    )]
+    pub fn req_audit_criteria(
+        &self,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let report = self.with_engine(|e| e.audit_criteria(&input.id))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&report)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &report,
+        )?)]))
     }
 
     /// Parse a `cargo mutants --json` report and return per-LLR mutation scores.
-    #[tool(description = "Parse a cargo mutants --json report and return per-LLR mutation scores (caught/missed/score_percent). Pass the path to the JSON file.")]
-    pub fn req_audit_mutation(&self, Parameters(input): Parameters<AuditMutationInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Parse a cargo mutants --json report and return per-LLR mutation scores (caught/missed/score_percent). Pass the path to the JSON file."
+    )]
+    pub fn req_audit_mutation(
+        &self,
+        Parameters(input): Parameters<AuditMutationInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let report_path = std::path::Path::new(&input.report);
         let report = self.with_engine(|e| e.audit_mutation(report_path))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&report)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &report,
+        )?)]))
     }
 
     /// Export a full audit bundle for one LLR for LLM review.
-    #[tool(description = "Build a full AuditBundle for one LLR containing implementation/test spans, triviality findings, optional mutation and coverage scores, and a prompt hint for an external LLM reviewer. Returns the AuditBundle as JSON.")]
-    pub fn req_audit_export_context(&self, Parameters(input): Parameters<AuditExportContextInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Build a full AuditBundle for one LLR containing implementation/test spans, triviality findings, optional mutation and coverage scores, and a prompt hint for an external LLM reviewer. Returns the AuditBundle as JSON."
+    )]
+    pub fn req_audit_export_context(
+        &self,
+        Parameters(input): Parameters<AuditExportContextInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let mutation_path = input.mutation.as_ref().map(PathBuf::from);
         let coverage_path = input.coverage.as_ref().map(PathBuf::from);
         let bundle = self.with_engine(|e| {
@@ -377,27 +477,41 @@ impl ReqServer {
                 coverage_path.as_deref(),
             )
         })?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&bundle)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &bundle,
+        )?)]))
     }
 
     /// Check author independence between implementation and test spans.
-    #[tool(description = "Check author independence between implementation (REQ:) and test (VERIFIES:) spans for one LLR (optional `id`) or all. Requires the git feature for blame data. Returns the IndependenceResult as JSON.")]
-    pub fn req_audit_independence(&self, Parameters(input): Parameters<OptionalIdInput>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Check author independence between implementation (REQ:) and test (VERIFIES:) spans for one LLR (optional `id`) or all. Requires the git feature for blame data. Returns the IndependenceResult as JSON."
+    )]
+    pub fn req_audit_independence(
+        &self,
+        Parameters(input): Parameters<OptionalIdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.audit_independence(input.id.as_deref()))?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&result)?)]))
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
     }
 
     /// Validate that all requirements have valid provenance.
-    #[tool(description = "Check provenance of all requirements — verifies tool_version attributes and detects manual editing. Returns an array of provenance violations as JSON.")]
+    #[tool(
+        description = "Check provenance of all requirements — verifies tool_version attributes and detects manual editing. Returns an array of provenance violations as JSON."
+    )]
     pub fn req_check_provenance(&self) -> Result<CallToolResult, ErrorData> {
-        let violations = self.with_engine(|e| {
-            provenance::check_all_provenance(&e.base, e.cache())
-        })?;
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(&violations)?)]))
+        let violations =
+            self.with_engine(|e| provenance::check_all_provenance(&e.base, e.cache()))?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &violations,
+        )?)]))
     }
 
     /// Initialise a new requirements project structure (no-op if already initialised).
-    #[tool(description = "Initialise a new requirements project in the configured base directory. Creates .req/ and requirements/ structure. Returns a status message; no-op if already initialised.")]
+    #[tool(
+        description = "Initialise a new requirements project in the configured base directory. Creates .req/ and requirements/ structure. Returns a status message; no-op if already initialised."
+    )]
     pub fn req_init(&self) -> Result<CallToolResult, ErrorData> {
         let base = {
             let guard = self
@@ -461,9 +575,18 @@ impl ServerHandler for ReqServer {
         let resources = vec![
             Annotated::new(RawResource::new("req://coverage", "coverage"), None),
             Annotated::new(RawResource::new("req://gaps", "gaps"), None),
-            Annotated::new(RawResource::new("req://requirements/hlr", "requirements/hlr"), None),
-            Annotated::new(RawResource::new("req://requirements/llr", "requirements/llr"), None),
-            Annotated::new(RawResource::new("req://requirements/tst", "requirements/tst"), None),
+            Annotated::new(
+                RawResource::new("req://requirements/hlr", "requirements/hlr"),
+                None,
+            ),
+            Annotated::new(
+                RawResource::new("req://requirements/llr", "requirements/llr"),
+                None,
+            ),
+            Annotated::new(
+                RawResource::new("req://requirements/tst", "requirements/tst"),
+                None,
+            ),
         ];
         Ok(ListResourcesResult {
             resources,
@@ -478,10 +601,7 @@ impl ServerHandler for ReqServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         let templates = vec![Annotated::new(
-            RawResourceTemplate::new(
-                "req://requirements/{type}/{id}",
-                "requirements/{type}/{id}",
-            ),
+            RawResourceTemplate::new("req://requirements/{type}/{id}", "requirements/{type}/{id}"),
             None,
         )];
         Ok(ListResourceTemplatesResult {
@@ -519,21 +639,17 @@ impl ReqServer {
             _ if uri.starts_with("req://requirements/") => {
                 let rest = &uri["req://requirements/".len()..];
                 let parts: Vec<&str> = rest.splitn(2, '/').collect();
-                let type_filter =
-                    RequirementType::from_str(parts[0]).ok_or_else(|| {
-                        ErrorData::invalid_params(
-                            format!("unknown requirement type: {}", parts[0]),
-                            None,
-                        )
-                    })?;
+                let type_filter = RequirementType::from_str(parts[0]).ok_or_else(|| {
+                    ErrorData::invalid_params(
+                        format!("unknown requirement type: {}", parts[0]),
+                        None,
+                    )
+                })?;
                 let reqs = self.with_engine(|e| e.list_requirements(Some(type_filter)))?;
                 if parts.len() == 2 {
                     let id = parts[1];
                     let req = reqs.into_iter().find(|r| r.id == id).ok_or_else(|| {
-                        ErrorData::invalid_params(
-                            format!("requirement not found: {id}"),
-                            None,
-                        )
+                        ErrorData::invalid_params(format!("requirement not found: {id}"), None)
                     })?;
                     Self::to_json(&req)
                 } else {

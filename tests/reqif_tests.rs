@@ -6,8 +6,8 @@
 //! TC-001 through TC-005 and TC-007 (TST-0012) compile and run in the default build.
 //! TC-006 (TST-0012) and TC-001/TC-002 (TST-0034) are gated on `#[cfg(feature = "reqif")]`.
 
-use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 use req_engine::adapter::RequirementAdapter;
+use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 use req_engine::{RequirementStatus, RequirementType};
 use std::path::Path;
 
@@ -64,7 +64,10 @@ fn map_status_known_values() {
     let adapter = ReqIfAdapter::new();
     assert_eq!(adapter.map_status("approved"), RequirementStatus::Approved);
     assert_eq!(adapter.map_status("draft"), RequirementStatus::Draft);
-    assert_eq!(adapter.map_status("deprecated"), RequirementStatus::Deprecated);
+    assert_eq!(
+        adapter.map_status("deprecated"),
+        RequirementStatus::Deprecated
+    );
     assert_eq!(adapter.map_status("rejected"), RequirementStatus::Rejected);
 }
 
@@ -150,7 +153,10 @@ fn import_fixture_reqif_yields_correct_types() {
     assert!(result.is_ok(), "import failed: {:?}", result.err());
 
     let reqs = result.unwrap();
-    assert!(!reqs.is_empty(), "expected at least one requirement from fixture");
+    assert!(
+        !reqs.is_empty(),
+        "expected at least one requirement from fixture"
+    );
 
     for req in &reqs {
         assert!(
@@ -216,8 +222,10 @@ fn reqif_roundtrip_preserves_ids_and_titles() {
         );
     }
 
-    let original_titles: std::collections::HashMap<&str, &str> =
-        original.iter().map(|r| (r.id.as_str(), r.title.as_str())).collect();
+    let original_titles: std::collections::HashMap<&str, &str> = original
+        .iter()
+        .map(|r| (r.id.as_str(), r.title.as_str()))
+        .collect();
     for req in &imported {
         if let Some(&orig_title) = original_titles.get(req.id.as_str()) {
             assert_eq!(
@@ -227,4 +235,215 @@ fn reqif_roundtrip_preserves_ids_and_titles() {
             );
         }
     }
+}
+
+#[cfg(feature = "reqif")]
+fn reqif_requirement(
+    id: &str,
+    req_type: RequirementType,
+    title: &str,
+    text: &str,
+    status: RequirementStatus,
+) -> req_lib::Requirement {
+    let mut req = req_lib::Requirement::new(id.to_string(), req_type, title.to_string());
+    req.text = text.to_string();
+    req.status = status;
+    req
+}
+
+/// TC-005 — Fixture import maps every attribute (id, title, text, status, type, UUID).
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn import_fixture_maps_all_fields() {
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("sample.reqif");
+    let reqs = ReqIfAdapter::new().read(&fixture).unwrap();
+    assert_eq!(reqs.len(), 2);
+
+    let hlr = reqs.iter().find(|r| r.id == "HLR-FIXTURE-01").unwrap();
+    assert_eq!(hlr.req_type, RequirementType::Hlr);
+    assert_eq!(hlr.title, "Fixture High-Level Requirement");
+    assert_eq!(hlr.text, "A high-level requirement for testing.");
+    assert_eq!(hlr.status, RequirementStatus::Approved);
+    assert_eq!(hlr.aliases, vec!["_obj_hlr1".to_string()]);
+
+    let llr = reqs.iter().find(|r| r.id == "LLR-FIXTURE-01").unwrap();
+    assert_eq!(llr.req_type, RequirementType::Llr);
+    assert_eq!(llr.status, RequirementStatus::Draft);
+    assert_eq!(llr.aliases, vec!["_obj_llr1".to_string()]);
+}
+
+/// TC-006 — Roundtrip preserves text verbatim (newlines, tabs, XML specials,
+/// non-ASCII), status and type, for both .reqif and .reqifz.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_roundtrip_preserves_content_status_and_type() {
+    let original = vec![
+        reqif_requirement(
+            "HLR-0001",
+            RequirementType::Hlr,
+            "Quotes \" & <angle> brackets",
+            "## Description\n\nLine one\r\n\tindented & <b>not html</b>\nÜmlaut ✓  ",
+            RequirementStatus::Approved,
+        ),
+        reqif_requirement(
+            "LLR-0001",
+            RequirementType::Llr,
+            "Low level",
+            "",
+            RequirementStatus::Deprecated,
+        ),
+        reqif_requirement(
+            "TST-0001",
+            RequirementType::Tst,
+            "Test",
+            "x",
+            RequirementStatus::Rejected,
+        ),
+    ];
+
+    let dir = tempfile::TempDir::new().unwrap();
+    for name in ["out.reqif", "out.reqifz"] {
+        let path = dir.path().join(name);
+        let adapter = ReqIfAdapter::new();
+        adapter.write(&original, &path).unwrap();
+        let imported = adapter.read(&path).unwrap();
+        assert_eq!(imported.len(), original.len(), "{name}: count");
+        for (orig, back) in original.iter().zip(&imported) {
+            assert_eq!(back.id, orig.id, "{name}: id");
+            assert_eq!(back.title, orig.title, "{name}: title of {}", orig.id);
+            assert_eq!(back.text, orig.text, "{name}: text of {}", orig.id);
+            assert_eq!(back.status, orig.status, "{name}: status of {}", orig.id);
+            assert_eq!(back.req_type, orig.req_type, "{name}: type of {}", orig.id);
+        }
+    }
+}
+
+/// TC-007 — Re-exporting an imported requirement keeps its ReqIF identifier,
+/// and identical input produces byte-identical output.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_reexport_preserves_identifier_and_is_deterministic() {
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("sample.reqif");
+    let adapter = ReqIfAdapter::new();
+    let reqs = adapter.read(&fixture).unwrap();
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let first = dir.path().join("a.reqif");
+    let second = dir.path().join("b.reqif");
+    adapter.write(&reqs, &first).unwrap();
+    adapter.write(&reqs, &second).unwrap();
+
+    let xml = std::fs::read_to_string(&first).unwrap();
+    assert!(
+        xml.contains(r#"IDENTIFIER="_obj_hlr1""#),
+        "UUID lost:\n{xml}"
+    );
+    assert!(
+        xml.contains(r#"IDENTIFIER="_obj_llr1""#),
+        "UUID lost:\n{xml}"
+    );
+    assert_eq!(xml, std::fs::read_to_string(&second).unwrap());
+
+    let again = adapter.read(&first).unwrap();
+    assert_eq!(again[0].aliases, vec!["_obj_hlr1".to_string()]);
+}
+
+/// TC-008 — Through the engine (store, cache rebuild, scan, list) a re-export
+/// keeps the imported ReqIF identifiers and is byte-identical across scans.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_reexport_via_engine_keeps_identifiers_across_scans() {
+    use req_engine::ReqEngine;
+
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("sample.reqif");
+    let dir = tempfile::TempDir::new().unwrap();
+    let base = dir.path();
+    ReqEngine::init(base, Some("reqif")).unwrap();
+    let adapter = ReqIfAdapter::new();
+    {
+        let engine = ReqEngine::open(base).unwrap();
+        engine
+            .store_requirements(&adapter.read(&fixture).unwrap())
+            .unwrap();
+    }
+    // Rebuild from the Markdown files only.
+    std::fs::remove_file(base.join(".req/cache.db")).unwrap();
+
+    let export = |name: &str| {
+        let engine = ReqEngine::open(base).unwrap();
+        engine.scan(None, false).unwrap();
+        let path = base.join(name);
+        adapter
+            .write(&engine.list_requirements(None).unwrap(), &path)
+            .unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let first = export("a.reqif");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let second = export("b.reqif");
+
+    assert!(first.contains(r#"IDENTIFIER="_obj_hlr1""#), "{first}");
+    assert!(first.contains(r#"IDENTIFIER="_obj_llr1""#), "{first}");
+    assert_eq!(first, second, "re-export after rescan must be identical");
+}
+
+/// TC-009 — Upper-case extensions are accepted and type/attribute names that
+/// sanitise to the same XML ID still yield unique IDENTIFIERs.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_uppercase_extension_and_unique_identifiers() {
+    let mapping = ReqIfMapping {
+        hlr_type: Some("Sys Req".to_string()),
+        llr_type: Some("Sys_Req".to_string()),
+        ..ReqIfMapping::default()
+    };
+    let adapter = ReqIfAdapter::with_mapping(mapping);
+    let reqs = vec![
+        reqif_requirement(
+            "HLR-0001",
+            RequirementType::Hlr,
+            "H",
+            "h",
+            RequirementStatus::Approved,
+        ),
+        reqif_requirement(
+            "LLR-0001",
+            RequirementType::Llr,
+            "L",
+            "l",
+            RequirementStatus::Draft,
+        ),
+    ];
+    let dir = tempfile::TempDir::new().unwrap();
+    for name in ["OUT.REQIF", "OUT.REQIFZ"] {
+        let path = dir.path().join(name);
+        adapter.write(&reqs, &path).unwrap();
+        let back = adapter.read(&path).unwrap();
+        assert_eq!(back.len(), 2, "{name}");
+        assert_eq!(back[0].req_type, RequirementType::Hlr, "{name}");
+        assert_eq!(back[1].req_type, RequirementType::Llr, "{name}");
+    }
+
+    let xml = std::fs::read_to_string(dir.path().join("OUT.REQIF")).unwrap();
+    let ids: Vec<&str> = xml
+        .split("IDENTIFIER=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let unique: std::collections::HashSet<&&str> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "duplicate IDENTIFIER in {ids:?}");
 }

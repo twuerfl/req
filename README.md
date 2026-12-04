@@ -34,10 +34,19 @@ Requirements are treated as code: versioned, diffable, and mergeable.
 
 ```bash
 # Build from source (requires Rust)
-git clone https://github.com/yourname/req.git
+git clone https://github.com/twuerfl/req.git
 cd req
 cargo build --release
 # Binaries: target/release/req  and  target/release/req-mcp-server
+```
+
+Optional features: `--features git` (author independence audit) and
+`--features reqif` (ReqIF import/export; requires Python with `pip install "reqif==0.1.1"`).
+If PyO3 picks the wrong interpreter, set `PYO3_PYTHON` to the path of your
+`python` executable, e.g. on Windows (PowerShell):
+
+```powershell
+$env:PYO3_PYTHON = "C:/Program Files/Python313/python.exe"
 ```
 
 ---

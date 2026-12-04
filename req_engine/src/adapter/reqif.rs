@@ -5,9 +5,13 @@
 //!
 //! Requires the `reqif` feature and Python with the `reqif` package installed:
 //! ```bash
-//! pip install reqif
+//! pip install "reqif==0.1.1"
 //! cargo build --features reqif
 //! ```
+//!
+//! All calls into the `reqif` package go through the embedded bridge module
+//! `reqif_bridge.py`, which exchanges only plain data (identifier, type name,
+//! attribute map). Mapping to requirement fields stays in this Rust module.
 
 use crate::adapter::RequirementAdapter;
 use crate::{Error, Result};
@@ -63,14 +67,94 @@ impl Default for ReqIfMapping {
     }
 }
 
+/// A ReqIF SPEC-OBJECT reduced to plain data, as exchanged with the Python bridge.
+#[cfg(feature = "reqif")]
+struct ReqIfItem {
+    /// ReqIF IDENTIFIER of the SPEC-OBJECT
+    identifier: String,
+    /// LONG-NAME of its SPEC-OBJECT-TYPE
+    type_name: String,
+    /// Attribute values keyed by attribute definition LONG-NAME
+    attributes: std::collections::BTreeMap<String, String>,
+}
+
+/// Python bridge to the `reqif` package (see `reqif_bridge.py`).
+#[cfg(feature = "reqif")]
+const BRIDGE_SOURCE: &str = include_str!("reqif_bridge.py");
+
+#[cfg(feature = "reqif")]
+// REQ: LLR-0009
+fn load_bridge(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Bound<'_, pyo3::types::PyModule>> {
+    use std::ffi::CString;
+    let code = CString::new(BRIDGE_SOURCE).map_err(|e| {
+        pyo3::exceptions::PyValueError::new_err(format!("invalid bridge source: {e}"))
+    })?;
+    pyo3::types::PyModule::from_code(py, &code, c"reqif_bridge.py", c"req_reqif_bridge")
+}
+
+/// True if `s` is usable as a ReqIF IDENTIFIER (xsd:ID / NCName subset).
+#[cfg(feature = "reqif")]
+// REQ: LLR-0009
+fn is_xml_id(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Replace every character that is not valid in a ReqIF IDENTIFIER.
+#[cfg(feature = "reqif")]
+// REQ: LLR-0009
+fn sanitize_xml_id(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `true` for `.reqif` / `.reqifz` paths, ignoring ASCII case (`EXPORT.REQIFZ`).
+// REQ: LLR-0009
+fn has_reqif_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("reqif") || e.eq_ignore_ascii_case("reqifz"))
+        .unwrap_or(false)
+}
+
+/// Timestamp written to the ReqIF header and to every LAST-CHANGE.
+///
+/// `SOURCE_DATE_EPOCH` (reproducible-builds convention) wins when set;
+/// otherwise the newest `modified` of the exported requirements is used, so
+/// exporting the same requirement files twice yields byte-identical output.
+#[cfg(feature = "reqif")]
+// REQ: LLR-0009
+fn export_timestamp(requirements: &[Requirement]) -> chrono::DateTime<chrono::Utc> {
+    if let Some(ts) = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+    {
+        return ts;
+    }
+    requirements
+        .iter()
+        .map(|r| r.modified)
+        .max()
+        .unwrap_or_default()
+}
+
 /// ReqIF adapter for importing and exporting requirements
 pub struct ReqIfAdapter {
     mapping: ReqIfMapping,
 }
 
 impl ReqIfAdapter {
-    // REQ: LLR-0009
     /// Create with default mapping
+    // REQ: LLR-0009
     pub fn new() -> Self {
         Self {
             mapping: ReqIfMapping::default(),
@@ -78,205 +162,160 @@ impl ReqIfAdapter {
     }
 
     /// Create with custom mapping
+    // REQ: LLR-0009
     pub fn with_mapping(mapping: ReqIfMapping) -> Self {
         Self { mapping }
     }
 
+    /// Convert plain ReqIF spec objects into requirements using the mapping.
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
+    fn items_to_requirements(&self, items: Vec<ReqIfItem>) -> Vec<Requirement> {
+        let mut requirements = Vec::with_capacity(items.len());
+        for item in items {
+            let attr = |name: &Option<String>| {
+                name.as_ref()
+                    .and_then(|n| item.attributes.get(n))
+                    .filter(|v| !v.is_empty())
+                    .cloned()
+            };
+
+            let id = item
+                .attributes
+                .get(&self.mapping.id_attribute)
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("REQ-{}", requirements.len() + 1));
+            let title = attr(&self.mapping.title_attribute).unwrap_or_else(|| id.clone());
+            let status = attr(&self.mapping.status_attribute)
+                .map(|s| self.map_status(&s))
+                .unwrap_or(RequirementStatus::Draft);
+
+            let mut req = Requirement::new(id, self.map_type(&item.type_name), title);
+            req.text = item
+                .attributes
+                .get(&self.mapping.text_attribute)
+                .cloned()
+                .unwrap_or_default();
+            req.status = status;
+            req.parent = attr(&self.mapping.parent_attribute);
+            // Preserve the external ReqIF identifier for round-trips.
+            req.aliases.push(item.identifier);
+            requirements.push(req);
+        }
+        requirements
+    }
+
+    /// Convert requirements into plain ReqIF spec objects using the mapping.
+    #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
+    fn requirements_to_items(&self, requirements: &[Requirement]) -> Vec<ReqIfItem> {
+        requirements
+            .iter()
+            .map(|req| {
+                let mut attributes = std::collections::BTreeMap::new();
+                attributes.insert(self.mapping.id_attribute.clone(), req.id.clone());
+                if let Some(a) = &self.mapping.title_attribute {
+                    attributes.insert(a.clone(), req.title.clone());
+                }
+                attributes.insert(self.mapping.text_attribute.clone(), req.text.clone());
+                if let Some(a) = &self.mapping.status_attribute {
+                    attributes.insert(a.clone(), req.status.as_str().to_string());
+                }
+                if let (Some(a), Some(parent)) = (&self.mapping.parent_attribute, &req.parent) {
+                    attributes.insert(a.clone(), parent.clone());
+                }
+
+                // Reuse an imported ReqIF identifier when present so that
+                // re-exports update the same objects in the source tool.
+                let identifier = req
+                    .aliases
+                    .iter()
+                    .find(|a| is_xml_id(a))
+                    .cloned()
+                    .unwrap_or_else(|| format!("_req_{}", sanitize_xml_id(&req.id)));
+
+                ReqIfItem {
+                    identifier,
+                    type_name: self.type_name(req.req_type),
+                    attributes,
+                }
+            })
+            .collect()
+    }
+
+    /// ReqIF SPEC-OBJECT-TYPE name used on export for a requirement type.
+    #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
+    fn type_name(&self, req_type: RequirementType) -> String {
+        let configured = match req_type {
+            RequirementType::Hlr => &self.mapping.hlr_type,
+            RequirementType::Llr => &self.mapping.llr_type,
+            RequirementType::Tst => &self.mapping.tst_type,
+        };
+        configured
+            .clone()
+            .unwrap_or_else(|| req_type.id_prefix().to_string())
+    }
+
+    #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn import_reqif(&self, path: &Path) -> Result<Vec<Requirement>> {
         use pyo3::prelude::*;
-        use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 
         let path_str = path.to_string_lossy().to_string();
-
-        Python::with_gil(|py| -> Result<Vec<Requirement>> {
-            let reqif_module = py
-                .import("reqif")
-                .map_err(|e| Error::Parse(format!("Failed to import reqif: {}", e)))?;
-
-            let parser_class = reqif_module
-                .getattr("ReqIFZParser")
-                .map_err(|e| Error::Parse(format!("Failed to get ReqIFZParser: {}", e)))?;
-
-            let parser = parser_class
-                .call1((&path_str,))
-                .map_err(|e| Error::Parse(format!("Failed to create parser: {}", e)))?;
-
-            let reqif_obj = parser
-                .call_method0("parse")
-                .map_err(|e| Error::Parse(format!("Failed to parse ReqIF: {}", e)))?;
-
-            let spec_objects_attr = reqif_obj
-                .getattr("spec_objects")
-                .map_err(|e| Error::Parse(format!("Failed to get spec_objects: {}", e)))?;
-
-            let spec_objects = spec_objects_attr
-                .downcast::<PyDict>()
-                .map_err(|e| Error::Parse(format!("spec_objects is not a dict: {}", e)))?;
-
-            let mut requirements = Vec::new();
-
-            for (_, spec_obj) in spec_objects.iter() {
-                let obj_dict = spec_obj
-                    .downcast::<PyDict>()
-                    .map_err(|e| Error::Parse(format!("spec_obj is not a dict: {}", e)))?;
-
-                let attributes_attr = obj_dict
-                    .getattr("attribute_values")
-                    .map_err(|e| Error::Parse(format!("Failed to get attribute_values: {}", e)))?;
-
-                let attributes = attributes_attr
-                    .downcast::<PyDict>()
-                    .map_err(|e| {
-                        Error::Parse(format!("attribute_values is not a dict: {}", e))
-                    })?;
-
-                let id = self
-                    .extract_attribute(&attributes, &self.mapping.id_attribute)?
-                    .unwrap_or_else(|| format!("REQ-{}", requirements.len() + 1));
-
-                let text = self
-                    .extract_attribute(&attributes, &self.mapping.text_attribute)?
-                    .unwrap_or_default();
-
-                let title = if let Some(title_attr) = &self.mapping.title_attribute {
-                    self.extract_attribute(&attributes, title_attr)?
-                        .unwrap_or_else(|| id.clone())
-                } else {
-                    id.clone()
-                };
-
-                let status = if let Some(status_attr) = &self.mapping.status_attribute {
-                    let status_str = self
-                        .extract_attribute(&attributes, status_attr)?
-                        .unwrap_or_else(|| "draft".to_string());
-                    self.map_status(&status_str)
-                } else {
-                    RequirementStatus::Draft
-                };
-
-                let spec_type: String = obj_dict
-                    .getattr("spec_type")
-                    .map_err(|e| Error::Parse(format!("Failed to get spec_type: {}", e)))?
-                    .extract()
-                    .unwrap_or_else(|_| "LLR".to_string());
-                let req_type = self.map_type(&spec_type);
-
-                let parent = if let Some(parent_attr) = &self.mapping.parent_attribute {
-                    self.extract_attribute(&attributes, parent_attr)?
-                } else {
-                    None
-                };
-
-                let uuid: Option<String> = obj_dict
-                    .getattr("identifier")
-                    .ok()
-                    .and_then(|v: pyo3::Bound<'_, pyo3::PyAny>| v.extract::<String>().ok());
-
-                let mut req = Requirement::new(id, req_type, title);
-                req.text = text;
-                req.status = status;
-                req.parent = parent;
-                if let Some(uuid_str) = uuid {
-                    req.aliases.push(uuid_str);
-                }
-
-                requirements.push(req);
+        let items = Python::with_gil(|py| -> PyResult<Vec<ReqIfItem>> {
+            let raw = load_bridge(py)?.getattr("read")?.call1((path_str,))?;
+            let mut items = Vec::new();
+            for obj in raw.try_iter()? {
+                let obj = obj?;
+                items.push(ReqIfItem {
+                    identifier: obj.get_item("identifier")?.extract()?,
+                    type_name: obj.get_item("type_name")?.extract()?,
+                    attributes: obj.get_item("attributes")?.extract()?,
+                });
             }
-
-            Ok(requirements)
+            Ok(items)
         })
+        .map_err(|e| Error::Parse(format!("ReqIF import failed: {e}")))?;
+
+        Ok(self.items_to_requirements(items))
     }
 
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn export_reqif(&self, requirements: &[Requirement], path: &Path) -> Result<()> {
         use pyo3::prelude::*;
+        use pyo3::types::PyDict;
 
+        let items = self.requirements_to_items(requirements);
         let path_str = path.to_string_lossy().to_string();
+        let timestamp = export_timestamp(requirements).to_rfc3339();
 
-        Python::with_gil(|py| -> Result<()> {
-            let reqif_module = py
-                .import("reqif")
-                .map_err(|e| Error::Parse(format!("Failed to import reqif: {}", e)))?;
-
-            let builder_class = reqif_module
-                .getattr("ReqIFBuilder")
-                .map_err(|e| Error::Parse(format!("Failed to get ReqIFBuilder: {}", e)))?;
-
-            let builder = builder_class
-                .call0()
-                .map_err(|e| Error::Parse(format!("Failed to create builder: {}", e)))?;
-
-            for req in requirements {
-                let spec_obj = builder
-                    .call_method1("create_spec_object", (req.id.clone(),))
-                    .map_err(|e| Error::Parse(format!("Failed to create spec_object: {}", e)))?;
-
-                spec_obj
-                    .call_method1("set_attribute", (&self.mapping.id_attribute, &req.id))
-                    .map_err(|e| Error::Parse(format!("Failed to set id attribute: {}", e)))?;
-
-                spec_obj
-                    .call_method1("set_attribute", (&self.mapping.text_attribute, &req.text))
-                    .map_err(|e| Error::Parse(format!("Failed to set text attribute: {}", e)))?;
-
-                if let Some(title_attr) = &self.mapping.title_attribute {
-                    spec_obj
-                        .call_method1("set_attribute", (title_attr, &req.title))
-                        .map_err(|e| {
-                            Error::Parse(format!("Failed to set title attribute: {}", e))
-                        })?;
-                }
-
-                if let Some(status_attr) = &self.mapping.status_attribute {
-                    spec_obj
-                        .call_method1("set_attribute", (status_attr, req.status.as_str()))
-                        .map_err(|e| {
-                            Error::Parse(format!("Failed to set status attribute: {}", e))
-                        })?;
-                }
-
-                builder
-                    .call_method1("add_spec_object", (spec_obj,))
-                    .map_err(|e| Error::Parse(format!("Failed to add spec_object: {}", e)))?;
-            }
-
-            let reqif_obj = builder
-                .call_method0("build")
-                .map_err(|e| Error::Parse(format!("Failed to build ReqIF: {}", e)))?;
-
-            reqif_obj
-                .call_method1("write", (&path_str,))
-                .map_err(|e| Error::Parse(format!("Failed to write ReqIF: {}", e)))?;
-
+        Python::with_gil(|py| -> PyResult<()> {
+            let py_items = items
+                .iter()
+                .map(|item| {
+                    let dict = PyDict::new(py);
+                    dict.set_item("identifier", &item.identifier)?;
+                    dict.set_item("type_name", &item.type_name)?;
+                    dict.set_item("attributes", &item.attributes)?;
+                    Ok(dict)
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            load_bridge(py)?.getattr("write")?.call1((
+                path_str,
+                py_items,
+                "Requirements",
+                timestamp,
+            ))?;
             Ok(())
         })
-    }
-
-    #[cfg(feature = "reqif")]
-    fn extract_attribute(
-        &self,
-        attributes: &pyo3::Bound<'_, pyo3::types::PyDict>,
-        name: &str,
-    ) -> Result<Option<String>> {
-        use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
-
-        if let Ok(Some(value)) = attributes.get_item(name) {
-            if let Ok(s) = value.extract::<String>() {
-                return Ok(Some(s));
-            }
-            if let Ok(dict) = value.downcast::<PyDict>() {
-                if let Ok(Some(v)) = dict.get_item("value") {
-                    if let Ok(s) = v.extract::<String>() {
-                        return Ok(Some(s));
-                    }
-                }
-            }
-        }
-        Ok(None)
+        .map_err(|e| Error::Parse(format!("ReqIF export failed: {e}")))
     }
 
     /// Map a ReqIF status string to an internal `RequirementStatus`.
+    // REQ: LLR-0009
     pub fn map_status(&self, status: &str) -> RequirementStatus {
         let lower = status.to_lowercase();
         if let Some(mapped) = self.mapping.status_mapping.get(&lower) {
@@ -287,22 +326,23 @@ impl ReqIfAdapter {
     }
 
     /// Map a ReqIF spec-type string to an internal `RequirementType`.
+    // REQ: LLR-0009
     pub fn map_type(&self, spec_type: &str) -> RequirementType {
         let upper = spec_type.to_uppercase();
-        if let Some(t) = &self.mapping.hlr_type {
-            if upper.contains(&t.to_uppercase()) {
-                return RequirementType::Hlr;
-            }
+        if let Some(t) = &self.mapping.hlr_type
+            && upper.contains(&t.to_uppercase())
+        {
+            return RequirementType::Hlr;
         }
-        if let Some(t) = &self.mapping.llr_type {
-            if upper.contains(&t.to_uppercase()) {
-                return RequirementType::Llr;
-            }
+        if let Some(t) = &self.mapping.llr_type
+            && upper.contains(&t.to_uppercase())
+        {
+            return RequirementType::Llr;
         }
-        if let Some(t) = &self.mapping.tst_type {
-            if upper.contains(&t.to_uppercase()) {
-                return RequirementType::Tst;
-            }
+        if let Some(t) = &self.mapping.tst_type
+            && upper.contains(&t.to_uppercase())
+        {
+            return RequirementType::Tst;
         }
         if upper.contains("HLR") || upper.contains("HIGH") {
             RequirementType::Hlr
@@ -325,14 +365,11 @@ impl RequirementAdapter for ReqIfAdapter {
         "reqif"
     }
 
+    // REQ: LLR-0009
     fn read(&self, source: &Path) -> Result<Vec<Requirement>> {
         #[cfg(feature = "reqif")]
         {
-            if source
-                .extension()
-                .map(|e| e == "reqif" || e == "reqifz")
-                .unwrap_or(false)
-            {
+            if has_reqif_extension(source) {
                 return self.import_reqif(source);
             }
             Err(Error::Parse(
@@ -348,9 +385,15 @@ impl RequirementAdapter for ReqIfAdapter {
         }
     }
 
+    // REQ: LLR-0009
     fn write(&self, requirements: &[Requirement], target: &Path) -> Result<()> {
         #[cfg(feature = "reqif")]
         {
+            if !has_reqif_extension(target) {
+                return Err(Error::Parse(
+                    "Target must be a .reqif or .reqifz file".to_string(),
+                ));
+            }
             self.export_reqif(requirements, target)
         }
         #[cfg(not(feature = "reqif"))]
@@ -362,9 +405,8 @@ impl RequirementAdapter for ReqIfAdapter {
         }
     }
 
+    // REQ: LLR-0009
     fn can_handle(&self, path: &Path) -> bool {
-        path.extension()
-            .map(|e| e == "reqif" || e == "reqifz")
-            .unwrap_or(false)
+        has_reqif_extension(path)
     }
 }

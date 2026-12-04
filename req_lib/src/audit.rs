@@ -17,8 +17,7 @@ pub const AUDIT_SCHEMA_VERSION: &str = "2.0.0";
 ///
 /// This constant is part of the qualified layer so the audit output is
 /// fully deterministic and auditable as tool-qualification evidence.
-pub const AUDIT_PROMPT_HINT: &str =
-    "You are an independent reviewer of AI-generated safety-critical code. \
+pub const AUDIT_PROMPT_HINT: &str = "You are an independent reviewer of AI-generated safety-critical code. \
      For each item in `acceptance_criteria`: \
      (1) locate the corresponding test spans via `criterion_coverage`; \
      (2) determine whether the test genuinely exercises the criterion, \

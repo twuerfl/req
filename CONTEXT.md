@@ -11,7 +11,7 @@
 
 ### Primary Language
 - **Language:** Rust (Edition 2024)
-- **Minimum Version:** Rust 1.70+
+- **Minimum Version:** Rust 1.85+ (Edition 2024); CI pins 1.97.0
 - **Build System:** Cargo
 
 ### Target Platforms
@@ -38,7 +38,7 @@
 | Crate | Feature | Purpose |
 |-------|---------|---------|
 | `git2` | `git` | Git integration |
-| `pyo3` | `reqif` | ReqIF import/export (requires Python + `pip install reqif`) |
+| `pyo3` | `reqif` | ReqIF import/export (requires Python + `pip install "reqif==0.1.1"`) |
 
 ## Build Commands
 
@@ -54,9 +54,13 @@ cargo test
 
 # Run with features
 cargo build --features git,reqif
+# reqif (PyO3) needs a Python interpreter. If PyO3 does not find the right one,
+# point it there explicitly, e.g. on Windows (PowerShell):
+#   $env:PYO3_PYTHON = "C:/Program Files/Python313/python.exe"
 
 # Install locally
-cargo install --path .
+cargo install --path req_cli      # req
+cargo install --path req_mcp      # req-mcp-server
 ```
 
 ## Code Style

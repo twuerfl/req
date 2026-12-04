@@ -28,6 +28,9 @@ impl RequirementType {
     }
 
     /// Parses a string into a `RequirementType`; returns `None` for unknown values
+    // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
+    // qualified public API; changing the signature requires its own LLR.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "hlr" => Some(RequirementType::Hlr),
@@ -80,6 +83,9 @@ impl RequirementStatus {
     }
 
     /// Parses a string into a `RequirementStatus`; returns `None` for unknown values
+    // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
+    // qualified public API; changing the signature requires its own LLR.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "draft" => Some(RequirementStatus::Draft),
@@ -131,6 +137,9 @@ impl std::fmt::Display for LinkType {
 
 impl LinkType {
     /// Parses a string into a `LinkType`; returns `None` for unknown values
+    // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
+    // qualified public API; changing the signature requires its own LLR.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "refines" => Some(LinkType::Refines),
@@ -353,49 +362,3 @@ impl AiExport {
     }
 }
 // END-REQ: LLR-0014
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_id() {
-        assert_eq!(
-            Requirement::parse_id("HLR-0001"),
-            Some((RequirementType::Hlr, 1))
-        );
-        assert_eq!(
-            Requirement::parse_id("LLR-0123"),
-            Some((RequirementType::Llr, 123))
-        );
-        assert_eq!(
-            Requirement::parse_id("TST-0042"),
-            Some((RequirementType::Tst, 42))
-        );
-        assert_eq!(Requirement::parse_id("invalid"), None);
-        assert_eq!(Requirement::parse_id("XYZ-001"), None);
-    }
-
-    #[test]
-    fn test_generate_id() {
-        let existing = vec!["HLR-0001".to_string(), "HLR-0002".to_string()];
-        let new_id = Requirement::generate_id(RequirementType::Hlr, &existing);
-        assert_eq!(new_id, "HLR-0003");
-    }
-
-    #[test]
-    fn test_coverage_percent() {
-        let cov = Coverage {
-            hlr_total: 10,
-            hlr_with_llr: 8,
-            llr_total: 50,
-            llr_implemented: 45,
-            llr_tested: 30,
-            orphan_code: 5,
-        };
-
-        assert!((cov.hlr_coverage_percent() - 80.0).abs() < 0.01);
-        assert!((cov.llr_implementation_percent() - 90.0).abs() < 0.01);
-        assert!((cov.llr_test_percent() - 60.0).abs() < 0.01);
-    }
-}

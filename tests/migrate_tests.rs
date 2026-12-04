@@ -2,8 +2,8 @@
 // REQ: TST-0022
 // VERIFIES: LLR-0016
 
-use req_engine::adapter::markdown::MarkdownAdapter;
 use req_engine::ReqEngine;
+use req_engine::adapter::markdown::MarkdownAdapter;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -22,9 +22,8 @@ fn write_noncanonical(dir: &Path, id: &str) {
     std::fs::create_dir_all(&req_dir).unwrap();
     // The canonical format uses serde_json quoting for title: `title: "My Title"`
     // A legacy / hand-written file may omit the quotes: `title: My Title`
-    let content = format!(
-        "---\nid: {id}\ntype: llr\ntitle: Legacy Title\nstatus: draft\n---\n\nBody.\n"
-    );
+    let content =
+        format!("---\nid: {id}\ntype: llr\ntitle: Legacy Title\nstatus: draft\n---\n\nBody.\n");
     std::fs::write(req_dir.join(format!("{id}.md")), content).unwrap();
 }
 
@@ -40,7 +39,10 @@ fn migrate_dry_run_does_not_write() {
     let result = engine.migrate(true).unwrap();
 
     assert!(result.dry_run);
-    assert!(!result.migrated.is_empty(), "expected at least one file to migrate");
+    assert!(
+        !result.migrated.is_empty(),
+        "expected at least one file to migrate"
+    );
 
     // File on disk must be unchanged (still non-canonical).
     let path = dir.path().join("requirements/llr/LLR-MIG-01.md");

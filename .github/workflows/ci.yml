@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned toolchain for reproducible builds (tool qualification).
+  # Bump deliberately, not implicitly via "stable".
+  RUST_TOOLCHAIN: "1.97.0"
+
+jobs:
+  lint:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      # arch_tests expect the req / req-mcp-server binaries in target/debug
+      - run: cargo build --workspace
+      - run: cargo test --workspace
+
+  test-features:
+    name: test (features git,reqif)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install "reqif==0.1.1"  # bridge is tested against this version
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Set PYO3_PYTHON
+        run: echo "PYO3_PYTHON=$(which python)" >> "$GITHUB_ENV"
+      - name: build --features git,reqif
+        run: cargo build --workspace --features git,reqif
+      - name: clippy --features git,reqif
+        run: cargo clippy --workspace --all-targets --features git,reqif -- -D warnings
+      - name: test --features git,reqif
+        run: cargo test --workspace --features git,reqif
+
+  requirements:
+    name: requirements gate (self-hosted)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p req_cli
+      - name: req scan / check / coverage
+        run: |
+          export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
+          req scan --clear
+          req check
+          req coverage

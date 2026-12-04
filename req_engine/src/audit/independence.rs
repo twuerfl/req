@@ -85,7 +85,10 @@ fn check_independence_git(
         }
     }
 
-    Ok(IndependenceResult { violations, warnings })
+    Ok(IndependenceResult {
+        violations,
+        warnings,
+    })
 }
 
 #[cfg(feature = "git")]
@@ -97,7 +100,10 @@ fn collect_identities(
 ) {
     for cr in refs {
         // Skip uncommitted files
-        let rel = match cr.file.strip_prefix(repo.workdir().unwrap_or(std::path::Path::new(""))) {
+        let rel = match cr
+            .file
+            .strip_prefix(repo.workdir().unwrap_or(std::path::Path::new("")))
+        {
             Ok(r) => r.to_path_buf(),
             Err(_) => cr.file.clone(),
         };
@@ -109,7 +115,8 @@ fn collect_identities(
                 warnings.push(IndependenceWarning {
                     req_id: cr.req_id.clone(),
                     file: cr.file.clone(),
-                    reason: "uncommitted changes; file excluded from independence check".to_string(),
+                    reason: "uncommitted changes; file excluded from independence check"
+                        .to_string(),
                 });
                 continue;
             }
@@ -131,17 +138,13 @@ fn collect_identities(
         let entry = ids.entry(cr.req_id.clone()).or_default();
 
         for line_num in cr.line..end {
-            if let Ok(hunk) = blame.get_line(line_num) {
+            if let Some(hunk) = blame.get_line(line_num) {
                 let commit_id = hunk.orig_commit_id();
                 if let Ok(commit) = repo.find_commit(commit_id) {
                     // Check for Req-Agent-Session trailer
                     let identity = extract_agent_session(commit.message().unwrap_or(""))
                         .unwrap_or_else(|| {
-                            commit
-                                .author()
-                                .email()
-                                .unwrap_or("unknown")
-                                .to_string()
+                            commit.author().email().unwrap_or("unknown").to_string()
                         });
                     entry.insert(identity);
                 }
@@ -159,44 +162,4 @@ fn extract_agent_session(message: &str) -> Option<String> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use req_lib::CodeRef;
-    use std::path::PathBuf;
-
-    #[test]
-    fn without_git_feature_returns_ok_with_warning() {
-        let result =
-            check_independence(Path::new("."), &[], &[]).unwrap();
-        assert!(result.violations.is_empty());
-        #[cfg(not(feature = "git"))]
-        assert!(!result.warnings.is_empty());
-    }
-
-    #[test]
-    fn empty_refs_no_violations() {
-        let result = check_independence(Path::new("."), &[], &[]).unwrap();
-        assert!(result.violations.is_empty());
-    }
-
-    fn make_ref(req_id: &str, file: &str) -> CodeRef {
-        CodeRef {
-            req_id: req_id.to_string(),
-            file: PathBuf::from(file),
-            line: 1,
-            line_end: Some(5),
-            hash: None,
-            symbol: None,
-        }
-    }
-
-    #[test]
-    fn refs_with_non_existent_repo_produce_warning_not_panic() {
-        let r = make_ref("LLR-0001", "src/foo.rs");
-        let result = check_independence(Path::new("/nonexistent/path"), &[r.clone()], &[r]);
-        assert!(result.is_ok());
-    }
 }

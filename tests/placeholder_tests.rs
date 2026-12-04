@@ -12,7 +12,10 @@ use req_lib::Requirement as LibRequirement;
 #[test]
 fn placeholder_id_parses_as_valid_llr() {
     let parsed = LibRequirement::parse_id("LLR-0123");
-    assert!(parsed.is_some(), "LLR-0123 should parse as a valid requirement ID");
+    assert!(
+        parsed.is_some(),
+        "LLR-0123 should parse as a valid requirement ID"
+    );
     let (req_type, number) = parsed.unwrap();
     assert_eq!(req_type, RequirementType::Llr);
     assert_eq!(number, 123);
@@ -48,8 +51,7 @@ fn placeholder_requirement_stores_without_error_issues() {
     let errors_for_placeholder: Vec<_> = issues
         .iter()
         .filter(|i| {
-            i.severity == Severity::Error
-                && i.requirement_id.as_deref() == Some("LLR-0123")
+            i.severity == Severity::Error && i.requirement_id.as_deref() == Some("LLR-0123")
         })
         .collect();
 

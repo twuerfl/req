@@ -12,13 +12,15 @@ use std::path::Path;
 /// Lock the requirements directory (make all .md files read-only)
 ///
 /// Returns the number of files locked.
+// REQ: LLR-0013
 pub fn lock_requirements(base: &Path) -> Result<usize> {
-    let req_dir = base.join("requirements");
+    let req_dir = crate::config::resolve_requirements_dir(base);
 
     if !req_dir.exists() {
-        return Err(Error::Config(
-            "requirements/ directory not found".to_string(),
-        ));
+        return Err(Error::Config(format!(
+            "requirements directory not found: {}",
+            req_dir.display()
+        )));
     }
 
     let mut locked_count = 0;
@@ -28,7 +30,7 @@ pub fn lock_requirements(base: &Path) -> Result<usize> {
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if path.extension().map_or(false, |ext| ext == "md") {
+        if path.extension().is_some_and(|ext| ext == "md") {
             set_readonly(path, true)?;
             locked_count += 1;
         }
@@ -50,13 +52,15 @@ pub fn lock_requirements(base: &Path) -> Result<usize> {
 /// Unlock the requirements directory (restore write access)
 ///
 /// Returns the number of files unlocked.
+// REQ: LLR-0013
 pub fn unlock_requirements(base: &Path) -> Result<usize> {
-    let req_dir = base.join("requirements");
+    let req_dir = crate::config::resolve_requirements_dir(base);
 
     if !req_dir.exists() {
-        return Err(Error::Config(
-            "requirements/ directory not found".to_string(),
-        ));
+        return Err(Error::Config(format!(
+            "requirements directory not found: {}",
+            req_dir.display()
+        )));
     }
 
     let mut unlocked_count = 0;
@@ -66,7 +70,7 @@ pub fn unlock_requirements(base: &Path) -> Result<usize> {
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if path.extension().map_or(false, |ext| ext == "md") {
+        if path.extension().is_some_and(|ext| ext == "md") {
             set_readonly(path, false)?;
             unlocked_count += 1;
         }
@@ -148,6 +152,7 @@ pub fn verify_provenance(
     })
 }
 
+// REQ: LLR-0013
 fn find_requirement_file(base: &Path, req_id: &str) -> Result<std::path::PathBuf> {
     let prefix = req_id.split('-').next().unwrap_or("");
     let subdir = match prefix {
@@ -156,8 +161,7 @@ fn find_requirement_file(base: &Path, req_id: &str) -> Result<std::path::PathBuf
         "TST" => "tst",
         _ => return Err(Error::RequirementNotFound(req_id.to_string())),
     };
-    Ok(base
-        .join("requirements")
+    Ok(crate::config::resolve_requirements_dir(base)
         .join(subdir)
         .join(format!("{}.md", req_id)))
 }

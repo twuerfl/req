@@ -15,8 +15,8 @@
 // VERIFIES: LLR-0032
 
 use req_engine::audit::{coverage_map, independence, mutation, triviality};
-use req_engine::{ReqEngine, Requirement, RequirementStatus, RequirementType};
 use req_engine::cache::Cache;
+use req_engine::{ReqEngine, Requirement, RequirementStatus, RequirementType};
 use req_lib::{CodeRef, FindingSeverity, TrivialityPattern};
 use std::collections::HashMap;
 use std::io::Write;
@@ -40,9 +40,17 @@ fn make_code_ref(req_id: &str, file: &str, line: usize, line_end: usize) -> Code
     }
 }
 
-fn make_refs_map(req_id: &str, file: &str, line: usize, line_end: usize) -> HashMap<String, Vec<CodeRef>> {
+fn make_refs_map(
+    req_id: &str,
+    file: &str,
+    line: usize,
+    line_end: usize,
+) -> HashMap<String, Vec<CodeRef>> {
     let mut m = HashMap::new();
-    m.insert(req_id.to_string(), vec![make_code_ref(req_id, file, line, line_end)]);
+    m.insert(
+        req_id.to_string(),
+        vec![make_code_ref(req_id, file, line, line_end)],
+    );
     m
 }
 
@@ -83,7 +91,9 @@ fn triviality_empty_span_is_zero_substantive() {
     let path = write_tmp_file(dir.path(), "foo.rs", "\n\n\n");
     let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
     assert!(
-        findings.iter().any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
+        findings
+            .iter()
+            .any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
         "expected ZeroSubstantiveLines"
     );
 }
@@ -96,7 +106,9 @@ fn triviality_assert_true_is_tautological() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_tmp_file(dir.path(), "foo.rs", "fn t() {\n    assert!(true);\n}\n");
     let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
-    let f = findings.iter().find(|f| f.pattern == TrivialityPattern::TautologicalAssertion);
+    let f = findings
+        .iter()
+        .find(|f| f.pattern == TrivialityPattern::TautologicalAssertion);
     assert!(f.is_some(), "expected TautologicalAssertion");
     assert_eq!(f.unwrap().severity, FindingSeverity::Error);
 }
@@ -127,8 +139,95 @@ fn triviality_skips_build_rs() {
 // VERIFIES: TST-0013
 #[test]
 fn triviality_missing_file_returns_err() {
-    let result = triviality::analyse_code_ref(Path::new("/nonexistent/file.rs"), 1, None, "LLR-0001");
+    let result =
+        triviality::analyse_code_ref(Path::new("/nonexistent/file.rs"), 1, None, "LLR-0001");
     assert!(result.is_err());
+}
+
+/// TC-06: Comment-only span triggers ZeroSubstantiveLines.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_comment_only_span_is_zero_substantive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "foo.rs",
+        "// REQ: LLR-0001\n\n// just a comment\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
+        "expected ZeroSubstantiveLines"
+    );
+}
+
+/// TC-07: Function with branching logic produces no findings.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_branching_function_no_findings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "lib.rs",
+        "// REQ: LLR-0001\nfn add(a: i32, b: i32) -> i32 {\n    let result = a + b;\n    if result > 100 { return 100; }\n    result\n}\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 1, Some(6), "LLR-0001").unwrap();
+    assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+}
+
+/// TC-08: `Ok(())`-only body triggers StubBody with Warning severity.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_detects_stub_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "lib.rs",
+        "// REQ: LLR-0001\nfn foo() -> Result<()> {\n    Ok(())\n}\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 1, Some(4), "LLR-0001").unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.pattern == TrivialityPattern::StubBody),
+        "expected StubBody"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.severity == FindingSeverity::Warning)
+    );
+}
+
+/// TC-09: Files under `examples/` are skipped.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_skips_examples_directory() {
+    let fake_path = PathBuf::from("/project/examples/demo.rs");
+    let findings = triviality::analyse_code_ref(&fake_path, 1, Some(3), "LLR-0001");
+    // Either Ok(empty) or Io error from missing file — either way no findings
+    assert!(findings.unwrap_or_default().is_empty());
+}
+
+/// TC-10: `#[allow(dead_code)]` downgrades a StubBody finding to Info.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_allow_dead_code_downgrades_stub_to_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "lib.rs",
+        "#[allow(dead_code)]\n// REQ: LLR-0001\nfn foo() {\n    Ok(())\n}\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 2, Some(5), "LLR-0001").unwrap();
+    if let Some(s) = findings
+        .iter()
+        .find(|f| f.pattern == TrivialityPattern::StubBody)
+    {
+        assert_eq!(s.severity, FindingSeverity::Info);
+    }
 }
 
 // ── TST-0014: Mutation Testing Adapter ───────────────────────────────────────
@@ -145,7 +244,11 @@ fn mutation_parses_valid_json() {
     let f = write_json(json);
     let refs = make_refs_map("LLR-0001", "src/foo.rs", 8, 15);
     let report = mutation::parse_mutants_report(f.path(), &refs).unwrap();
-    let score = report.scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+    let score = report
+        .scores
+        .iter()
+        .find(|s| s.req_id == "LLR-0001")
+        .unwrap();
     assert_eq!(score.caught, 1);
     assert_eq!(score.missed, 1);
     assert!((score.score_percent.unwrap() - 50.0).abs() < 0.01);
@@ -172,6 +275,25 @@ fn mutation_malformed_json_returns_err() {
     let f = write_json("{not valid json}");
     let result = mutation::parse_mutants_report(f.path(), &HashMap::new());
     assert!(result.is_err());
+}
+
+/// TC-04: Unviable mutants count towards the total but not caught/missed.
+// VERIFIES: TST-0014
+#[test]
+fn mutation_unviable_counts_in_total_only() {
+    let json = r#"[{"file":"src/foo.rs","line":5,"outcome":"Unviable"}]"#;
+    let f = write_json(json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 10);
+    let report = mutation::parse_mutants_report(f.path(), &refs).unwrap();
+    let score = report
+        .scores
+        .iter()
+        .find(|s| s.req_id == "LLR-0001")
+        .unwrap();
+    assert_eq!(score.mutants_total, 1);
+    assert_eq!(score.caught, 0);
+    assert_eq!(score.missed, 0);
+    assert!(score.score_percent.is_none());
 }
 
 // ── TST-0015: Line Coverage Adapter ──────────────────────────────────────────
@@ -202,7 +324,8 @@ fn coverage_parses_valid_json() {
 // CRITERION: TST-0015 #2
 #[test]
 fn coverage_path_normalisation() {
-    let json = r#"{"data":[{"files":[{"filename":"src\\foo.rs","segments":[[1,0,5,true,true]]}]}]}"#;
+    let json =
+        r#"{"data":[{"files":[{"filename":"src\\foo.rs","segments":[[1,0,5,true,true]]}]}]}"#;
     let f = write_json(json);
     let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 2);
     let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
@@ -218,6 +341,72 @@ fn coverage_malformed_json_returns_err() {
     assert!(result.is_err());
 }
 
+/// TC-04: A line whose segment has exec_count 0 is reported as missed.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_zero_count_line_is_missed() {
+    let json = r#"{"data":[{"files":[{"filename":"src/foo.rs","segments":[[1,0,0,true,true]]}]}]}"#;
+    let f = write_json(json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 2);
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    let score = scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+    assert_eq!(score.lines_hit, 0);
+}
+
+/// TC-05: Segments outside the tagged range do not count as hits.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_lines_outside_refs_are_ignored() {
+    let json =
+        r#"{"data":[{"files":[{"filename":"src/foo.rs","segments":[[50,0,5,true,true]]}]}]}"#;
+    let f = write_json(json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 5);
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
+        assert_eq!(score.lines_hit, 0);
+    }
+}
+
+/// TC-06: Without region data, a called function (symbol match) counts as covered.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_symbol_fallback_reports_called_function() {
+    let json = r#"{"data":[{"files":[],"functions":[{
+        "name":"_RNv...9scan_file...","filenames":["src/scanner.rs"],"count":6,"regions":[]
+    }]}]}"#;
+    let f = write_json(json);
+    let mut refs = make_refs_map("LLR-0001", "src/scanner.rs", 1, 2);
+    refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("scan_file".to_string());
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    let score = scores
+        .iter()
+        .find(|s| s.req_id == "LLR-0001")
+        .expect("expected score");
+    assert!(
+        score.lines_hit > 0,
+        "symbol fallback should report covered; got {score:?}"
+    );
+}
+
+/// TC-07: Symbol fallback does not report an uncalled function as covered.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_symbol_fallback_respects_uncalled_function() {
+    let json = r#"{"data":[{"files":[],"functions":[{
+        "name":"_RNv...12never_called...","filenames":["src/foo.rs"],"count":0,"regions":[]
+    }]}]}"#;
+    let f = write_json(json);
+    let mut refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 2);
+    refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("never_called".to_string());
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
+        assert_eq!(
+            score.lines_hit, 0,
+            "uncalled function should have 0 hits; got {score:?}"
+        );
+    }
+}
+
 // ── TST-0016: Criterion Linkage ───────────────────────────────────────────────
 
 /// TC-01: Cache stores and retrieves criterion links correctly.
@@ -229,7 +418,9 @@ fn criterion_cache_round_trip() {
     let cache = make_cache(dir.path());
     let file = dir.path().join("test.rs");
 
-    cache.insert_criterion_link("LLR-0001", 2, &file, 42).unwrap();
+    cache
+        .insert_criterion_link("LLR-0001", 2, &file, 42)
+        .unwrap();
     let links = cache.get_criterion_links("LLR-0001").unwrap();
     assert_eq!(links.len(), 1);
     let (idx, ref_file, line) = &links[0];
@@ -248,8 +439,12 @@ fn criterion_delete_for_file() {
     let file_a = dir.path().join("a.rs");
     let file_b = dir.path().join("b.rs");
 
-    cache.insert_criterion_link("LLR-0001", 1, &file_a, 10).unwrap();
-    cache.insert_criterion_link("LLR-0001", 2, &file_b, 20).unwrap();
+    cache
+        .insert_criterion_link("LLR-0001", 1, &file_a, 10)
+        .unwrap();
+    cache
+        .insert_criterion_link("LLR-0001", 2, &file_b, 20)
+        .unwrap();
 
     cache.delete_criterion_links_for_file(&file_a).unwrap();
     let links = cache.get_criterion_links("LLR-0001").unwrap();
@@ -264,8 +459,13 @@ fn criterion_delete_for_file() {
 fn audit_criteria_unlinked_status() {
     let (engine, _dir) = make_engine();
 
-    let mut req = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Req".to_string());
-    req.text = "## Acceptance criteria\n- [ ] First criterion\n- [ ] Second criterion\n".to_string();
+    let mut req = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Req".to_string(),
+    );
+    req.text =
+        "## Acceptance criteria\n- [ ] First criterion\n- [ ] Second criterion\n".to_string();
     req.status = RequirementStatus::Approved;
     engine.cache().upsert_requirement(&req).unwrap();
 
@@ -282,21 +482,33 @@ fn audit_criteria_unlinked_status() {
 fn audit_criteria_linked_after_scan() {
     let (engine, dir) = make_engine();
 
-    let mut req = Requirement::new("LLR-0099".to_string(), RequirementType::Llr, "Req".to_string());
+    let mut req = Requirement::new(
+        "LLR-0099".to_string(),
+        RequirementType::Llr,
+        "Req".to_string(),
+    );
     req.text = "## Acceptance criteria\n- [ ] Do the thing\n".to_string();
     req.status = RequirementStatus::Approved;
-    engine.cache().upsert_requirement(&req).unwrap();
+    // Requirement files are authoritative: scan drops cache-only rows.
+    engine.store_requirements(&[req]).unwrap();
 
     // Write a source file with the CRITERION tag
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
-    write_tmp_file(&src, "thing.rs", "// CRITERION: LLR-0099 #1\nfn do_thing() { assert!(1==1); }\n");
+    write_tmp_file(
+        &src,
+        "thing.rs",
+        "// CRITERION: LLR-0099 #1\nfn do_thing() { assert!(1==1); }\n",
+    );
 
     engine.scan(Some(&src), true).unwrap();
 
     let report = engine.audit_criteria("LLR-0099").unwrap();
     assert_eq!(report.criteria.len(), 1);
-    assert!(report.criteria[0].linked, "criterion #1 should be linked after scan");
+    assert!(
+        report.criteria[0].linked,
+        "criterion #1 should be linked after scan"
+    );
 }
 
 // ── TST-0017: AuditBundle Export ──────────────────────────────────────────────
@@ -358,7 +570,10 @@ fn independence_without_git_feature_returns_ok() {
     let result = independence::check_independence(Path::new("."), &[], &[]).unwrap();
     assert!(result.violations.is_empty());
     #[cfg(not(feature = "git"))]
-    assert!(!result.warnings.is_empty(), "should warn that git feature is disabled");
+    assert!(
+        !result.warnings.is_empty(),
+        "should warn that git feature is disabled"
+    );
 }
 
 /// TC-02: Non-existent repo path returns Ok with a warning (no panic).
@@ -367,7 +582,11 @@ fn independence_without_git_feature_returns_ok() {
 #[test]
 fn independence_nonexistent_repo_returns_warning() {
     let r = make_code_ref("LLR-0001", "src/foo.rs", 1, 5);
-    let result = independence::check_independence(Path::new("/nonexistent/path"), &[r.clone()], &[r]);
+    let result = independence::check_independence(
+        Path::new("/nonexistent/path"),
+        std::slice::from_ref(&r),
+        std::slice::from_ref(&r),
+    );
     assert!(result.is_ok());
 }
 

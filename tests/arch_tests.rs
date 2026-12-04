@@ -70,8 +70,7 @@ fn coverage_serde_roundtrip() {
     };
 
     let json = serde_json::to_string(&original).expect("serialize should succeed");
-    let deserialized: Coverage =
-        serde_json::from_str(&json).expect("deserialize should succeed");
+    let deserialized: Coverage = serde_json::from_str(&json).expect("deserialize should succeed");
 
     assert_eq!(deserialized.hlr_total, original.hlr_total);
     assert_eq!(deserialized.hlr_with_llr, original.hlr_with_llr);
@@ -86,7 +85,7 @@ fn coverage_serde_roundtrip() {
 #[test]
 fn schema_version_is_non_empty() {
     assert!(
-        req_lib::SCHEMA_VERSION.len() > 0,
+        !req_lib::SCHEMA_VERSION.is_empty(),
         "SCHEMA_VERSION must not be empty"
     );
 }
@@ -127,7 +126,9 @@ fn req_engine_facade_methods_return_ok() {
     engine.validate().expect("validate should return Ok");
 
     // export (json)
-    engine.export("json", None).expect("export json should return Ok");
+    engine
+        .export("json", None)
+        .expect("export json should return Ok");
 
     // import — write a minimal JSON export file, then import it
     let export_path = dir.path().join("export.json");
@@ -186,8 +187,8 @@ fn req_cli_cargo_toml_declares_bin_name_req() {
     let cargo_toml = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("req_cli")
         .join("Cargo.toml");
-    let content = std::fs::read_to_string(&cargo_toml)
-        .expect("should be able to read req_cli/Cargo.toml");
+    let content =
+        std::fs::read_to_string(&cargo_toml).expect("should be able to read req_cli/Cargo.toml");
 
     assert!(
         content.contains("[[bin]]"),
@@ -206,8 +207,8 @@ fn req_cli_depends_only_on_req_engine_not_req_lib() {
     let cargo_toml = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("req_cli")
         .join("Cargo.toml");
-    let content = std::fs::read_to_string(&cargo_toml)
-        .expect("should be able to read req_cli/Cargo.toml");
+    let content =
+        std::fs::read_to_string(&cargo_toml).expect("should be able to read req_cli/Cargo.toml");
 
     assert!(
         content.contains("req_engine"),
