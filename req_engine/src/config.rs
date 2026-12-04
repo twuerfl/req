@@ -104,9 +104,21 @@ pub struct Profile {
     pub source: Option<String>,
 }
 
-/// Check if a project has been initialized in a directory
+/// Resolve the requirements directory of the project at `base`, honouring a
+/// custom `requirements_dir` in `.req/config.toml`. Falls back to the default
+/// `requirements/` when the config is missing or unreadable.
+// REQ: LLR-0008
+pub fn resolve_requirements_dir(base: &Path) -> PathBuf {
+    Config::load(&Config::config_path(base))
+        .unwrap_or_default()
+        .requirements_path(base)
+}
+
+/// Check if a project has been initialized in a directory: `.req/` exists and
+/// so does the configured requirements directory.
+// REQ: LLR-0008
 pub fn is_initialized(base: &Path) -> bool {
-    base.join(".req").exists() && base.join("requirements").exists()
+    base.join(".req").exists() && resolve_requirements_dir(base).exists()
 }
 
 /// Initialize a new project in a directory
