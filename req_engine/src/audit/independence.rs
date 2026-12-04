@@ -198,7 +198,11 @@ mod tests {
     #[test]
     fn refs_with_non_existent_repo_produce_warning_not_panic() {
         let r = make_ref("LLR-0001", "src/foo.rs");
-        let result = check_independence(Path::new("/nonexistent/path"), &[r.clone()], &[r]);
+        let result = check_independence(
+            Path::new("/nonexistent/path"),
+            std::slice::from_ref(&r),
+            std::slice::from_ref(&r),
+        );
         assert!(result.is_ok());
     }
 }

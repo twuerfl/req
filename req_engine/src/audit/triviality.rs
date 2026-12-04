@@ -93,41 +93,39 @@ pub fn analyse_code_ref(
     }
 
     // P2 — stub body (only for non-test files)
-    if !is_test_ctx {
-        if let Some(body) = find_function_body(span) {
-            if is_stub_body(body) {
-                let severity = if has_allow_dead_code {
-                    FindingSeverity::Info
-                } else {
-                    FindingSeverity::Warning
-                };
-                findings.push(TrivialityFinding {
-                    req_id: req_id.to_string(),
-                    file: path.to_path_buf(),
-                    line,
-                    pattern: TrivialityPattern::StubBody,
-                    severity,
-                    matched_text: body
-                        .iter()
-                        .find(|l| !l.trim().is_empty())
-                        .copied()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                });
-            }
+    if !is_test_ctx && let Some(body) = find_function_body(span) {
+        if is_stub_body(body) {
+            let severity = if has_allow_dead_code {
+                FindingSeverity::Info
+            } else {
+                FindingSeverity::Warning
+            };
+            findings.push(TrivialityFinding {
+                req_id: req_id.to_string(),
+                file: path.to_path_buf(),
+                line,
+                pattern: TrivialityPattern::StubBody,
+                severity,
+                matched_text: body
+                    .iter()
+                    .find(|l| !l.trim().is_empty())
+                    .copied()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            });
+        }
 
-            // P4 — single literal return
-            if let Some(lit) = detect_single_literal_return(body) {
-                findings.push(TrivialityFinding {
-                    req_id: req_id.to_string(),
-                    file: path.to_path_buf(),
-                    line,
-                    pattern: TrivialityPattern::SingleLiteralReturn,
-                    severity: FindingSeverity::Warning,
-                    matched_text: lit,
-                });
-            }
+        // P4 — single literal return
+        if let Some(lit) = detect_single_literal_return(body) {
+            findings.push(TrivialityFinding {
+                req_id: req_id.to_string(),
+                file: path.to_path_buf(),
+                line,
+                pattern: TrivialityPattern::SingleLiteralReturn,
+                severity: FindingSeverity::Warning,
+                matched_text: lit,
+            });
         }
     }
 
@@ -261,7 +259,7 @@ fn detect_single_literal_return(body: &[&str]) -> Option<String> {
     let literals = ["true", "false", "0", "1", "\"\"", "None", "vec![]"];
     if literals
         .iter()
-        .any(|lit| t == *lit || t == &format!("{lit};"))
+        .any(|lit| t == *lit || t == format!("{lit};"))
     {
         Some(t.to_string())
     } else {

@@ -134,7 +134,9 @@ fn test_write_requirement() {
         modified: chrono::Utc::now(),
     };
 
-    adapter.write(&[req.clone()], temp_dir.path()).unwrap();
+    adapter
+        .write(std::slice::from_ref(&req), temp_dir.path())
+        .unwrap();
 
     // Verify file was created
     let file_path = temp_dir.path().join("requirements/hlr/HLR-TEST.md");
@@ -173,7 +175,9 @@ fn test_roundtrip() {
     };
 
     // Write
-    adapter.write(&[original.clone()], temp_dir.path()).unwrap();
+    adapter
+        .write(std::slice::from_ref(&original), temp_dir.path())
+        .unwrap();
 
     // Read back
     let file_path = temp_dir.path().join("requirements/llr/LLR-ROUNDTRIP.md");
@@ -296,8 +300,7 @@ fn test_writer_includes_tool_version() {
 // VERIFIES: LLR-0003
 #[test]
 fn test_parser_tolerates_tool_version() {
-    let content = format!(
-        r#"---
+    let content = r#"---
 id: LLR-0001
 type: llr
 title: "Test"
@@ -307,8 +310,8 @@ parent: HLR-0001
 ---
 
 Body text.
-"#,
-    );
+"#
+    .to_string();
     let adapter = MarkdownAdapter::new();
     let req = adapter.parse_content(&content, None).unwrap();
     assert_eq!(req.id, "LLR-0001");

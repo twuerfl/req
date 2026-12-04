@@ -96,25 +96,25 @@ impl CodeScanner {
         for (idx, &line) in lines.iter().enumerate() {
             let line_num = idx + 1;
 
-            if let Some(cap) = self.begin_req_regex.captures(line) {
-                if let Some(id_match) = cap.get(1) {
-                    open_blocks.insert(id_match.as_str().to_string(), line_num);
-                }
+            if let Some(cap) = self.begin_req_regex.captures(line)
+                && let Some(id_match) = cap.get(1)
+            {
+                open_blocks.insert(id_match.as_str().to_string(), line_num);
             }
 
-            if let Some(cap) = self.end_req_regex.captures(line) {
-                if let Some(id_match) = cap.get(1) {
-                    let req_id = id_match.as_str().to_string();
-                    if let Some(start_line) = open_blocks.remove(&req_id) {
-                        tags.push(FoundTag {
-                            req_id,
-                            tag_type: TagType::Req,
-                            line: start_line,
-                            line_end: Some(line_num),
-                            criterion_index: None,
-                            symbol: None,
-                        });
-                    }
+            if let Some(cap) = self.end_req_regex.captures(line)
+                && let Some(id_match) = cap.get(1)
+            {
+                let req_id = id_match.as_str().to_string();
+                if let Some(start_line) = open_blocks.remove(&req_id) {
+                    tags.push(FoundTag {
+                        req_id,
+                        tag_type: TagType::Req,
+                        line: start_line,
+                        line_end: Some(line_num),
+                        criterion_index: None,
+                        symbol: None,
+                    });
                 }
             }
 
@@ -206,17 +206,17 @@ impl CodeScanner {
         for cap in self.criterion_regex.captures_iter(line) {
             let req_id = cap.get(1).map(|m| m.as_str().to_string());
             let index = cap.get(2).and_then(|m| m.as_str().parse::<usize>().ok());
-            if let (Some(req_id), Some(index)) = (req_id, index) {
-                if index > 0 {
-                    tags.push(FoundTag {
-                        req_id,
-                        tag_type: TagType::Criterion,
-                        line: line_num,
-                        line_end: None,
-                        criterion_index: Some(index),
-                        symbol: None,
-                    });
-                }
+            if let (Some(req_id), Some(index)) = (req_id, index)
+                && index > 0
+            {
+                tags.push(FoundTag {
+                    req_id,
+                    tag_type: TagType::Criterion,
+                    line: line_num,
+                    line_end: None,
+                    criterion_index: Some(index),
+                    symbol: None,
+                });
             }
         }
     }
@@ -359,8 +359,7 @@ fn find_executable_line(lines: &[&str], from_line: usize) -> Option<(usize, Opti
     let start_idx = from_line; // from_line is 1-based → first line after tag is index from_line
     let end_idx = (start_idx + MAX_LOOKAHEAD).min(lines.len());
 
-    for idx in start_idx..end_idx {
-        let line = lines[idx];
+    for (idx, line) in lines.iter().enumerate().take(end_idx).skip(start_idx) {
         if is_lookahead_skip_line(line) {
             continue;
         }

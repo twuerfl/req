@@ -410,8 +410,11 @@ fn independence_without_git_feature_returns_ok() {
 #[test]
 fn independence_nonexistent_repo_returns_warning() {
     let r = make_code_ref("LLR-0001", "src/foo.rs", 1, 5);
-    let result =
-        independence::check_independence(Path::new("/nonexistent/path"), &[r.clone()], &[r]);
+    let result = independence::check_independence(
+        Path::new("/nonexistent/path"),
+        std::slice::from_ref(&r),
+        std::slice::from_ref(&r),
+    );
     assert!(result.is_ok());
 }
 

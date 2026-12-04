@@ -28,6 +28,9 @@ impl RequirementType {
     }
 
     /// Parses a string into a `RequirementType`; returns `None` for unknown values
+    // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
+    // qualified public API; changing the signature requires its own LLR.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "hlr" => Some(RequirementType::Hlr),
@@ -80,6 +83,9 @@ impl RequirementStatus {
     }
 
     /// Parses a string into a `RequirementStatus`; returns `None` for unknown values
+    // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
+    // qualified public API; changing the signature requires its own LLR.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "draft" => Some(RequirementStatus::Draft),
@@ -131,6 +137,9 @@ impl std::fmt::Display for LinkType {
 
 impl LinkType {
     /// Parses a string into a `LinkType`; returns `None` for unknown values
+    // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
+    // qualified public API; changing the signature requires its own LLR.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "refines" => Some(LinkType::Refines),

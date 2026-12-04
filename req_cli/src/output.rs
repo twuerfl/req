@@ -222,8 +222,8 @@ pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
 
     // Sort: primary = req_id prefix (LLR/TST/…), secondary = numeric suffix.
     let num_suffix = |id: &str| -> u32 {
-        id.splitn(2, '-')
-            .nth(1)
+        id.split_once('-')
+            .map(|x| x.1)
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     };

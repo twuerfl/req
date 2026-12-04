@@ -115,12 +115,11 @@ impl TraceGraph {
         }
 
         for link in &self.links {
-            if link.link_type == LinkType::Verifies {
-                if let Some(target_req) = self.requirements.get(&link.target) {
-                    if target_req.req_type == RequirementType::Llr {
-                        coverage.llr_tested += 1;
-                    }
-                }
+            if link.link_type == LinkType::Verifies
+                && let Some(target_req) = self.requirements.get(&link.target)
+                && target_req.req_type == RequirementType::Llr
+            {
+                coverage.llr_tested += 1;
             }
         }
 
@@ -142,10 +141,10 @@ impl TraceGraph {
                 RequirementType::Llr => {
                     if req.parent.is_none() {
                         gaps.llr_without_parent.push(id.clone());
-                    } else if let Some(parent) = &req.parent {
-                        if !self.requirements.contains_key(parent) {
-                            gaps.llr_missing_parent.push(id.clone());
-                        }
+                    } else if let Some(parent) = &req.parent
+                        && !self.requirements.contains_key(parent)
+                    {
+                        gaps.llr_missing_parent.push(id.clone());
                     }
                     if !self.code_refs.contains_key(id) {
                         gaps.llr_without_code.push(id.clone());

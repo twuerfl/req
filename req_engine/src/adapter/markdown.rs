@@ -129,8 +129,8 @@ impl MarkdownAdapter {
     fn extract_title(&self, body: &str) -> Option<String> {
         for line in body.lines() {
             let line = line.trim();
-            if line.starts_with("# ") {
-                return Some(line[2..].trim().to_string());
+            if let Some(title) = line.strip_prefix("# ") {
+                return Some(title.trim().to_string());
             }
         }
         None
@@ -246,7 +246,7 @@ impl MarkdownAdapter {
         }
         w.flush()?;
         drop(w);
-        Ok(String::from_utf8(buf).map_err(|e| Error::Parse(e.to_string()))?)
+        String::from_utf8(buf).map_err(|e| Error::Parse(e.to_string()))
     }
 
     /// Get the file path for a requirement based on its type and base directory

@@ -85,7 +85,7 @@ fn coverage_serde_roundtrip() {
 #[test]
 fn schema_version_is_non_empty() {
     assert!(
-        req_lib::SCHEMA_VERSION.len() > 0,
+        !req_lib::SCHEMA_VERSION.is_empty(),
         "SCHEMA_VERSION must not be empty"
     );
 }

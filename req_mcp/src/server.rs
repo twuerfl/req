@@ -198,7 +198,7 @@ impl ReqServer {
             .engine
             .lock()
             .map_err(|_| ErrorData::internal_error("engine mutex poisoned", None))?;
-        f(&*guard).map_err(engine_err)
+        f(&guard).map_err(engine_err)
     }
 
     /// Serialize a value to pretty JSON, mapping errors to ErrorData.

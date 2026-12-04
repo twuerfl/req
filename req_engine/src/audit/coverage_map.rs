@@ -162,8 +162,7 @@ pub fn parse_llvm_cov_report(
                     // Cursor: last segment with line ≤ line_num sets exec_count.
                     let exec_count = coverage
                         .iter()
-                        .filter(|(l, _)| *l <= line_num)
-                        .last()
+                        .rfind(|(l, _)| *l <= line_num)
                         .map(|(_, c)| *c)
                         .unwrap_or(0);
                     lines_total += 1;
@@ -189,19 +188,14 @@ pub fn parse_llvm_cov_report(
             // was called according to functions[].  LLVM mangled names embed
             // source identifiers verbatim, so contains() is reliable for
             // names ≥ 4 characters.
-            if lines_hit == 0 {
-                if let Some(sym) = &cr.symbol {
-                    if sym.len() >= 4 {
-                        if let Some(covered) =
-                            symbol_covered_by_functions(sym, &norm_file, &functions)
-                        {
-                            if covered {
-                                lines_hit = lines_total.max(1);
-                                lines_total = lines_total.max(1);
-                            }
-                        }
-                    }
-                }
+            if lines_hit == 0
+                && let Some(sym) = &cr.symbol
+                && sym.len() >= 4
+                && let Some(covered) = symbol_covered_by_functions(sym, &norm_file, &functions)
+                && covered
+            {
+                lines_hit = lines_total.max(1);
+                lines_total = lines_total.max(1);
             }
 
             // Skip entries where we have neither line data nor a symbol match.

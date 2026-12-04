@@ -93,10 +93,10 @@ impl ReqEngine {
         let existing_ids = self.cache.get_all_ids()?;
         let id = Requirement::generate_id(req_type, &existing_ids);
 
-        if let Some(pid) = parent {
-            if !self.cache.requirement_exists(pid)? {
-                return Err(Error::ParentNotFound(pid.to_string()));
-            }
+        if let Some(pid) = parent
+            && !self.cache.requirement_exists(pid)?
+        {
+            return Err(Error::ParentNotFound(pid.to_string()));
         }
 
         let mut req = Requirement::new(id, req_type, title.to_string());
@@ -114,7 +114,7 @@ impl ReqEngine {
     ///
     /// * `cache_only` — purge cache entries without deleting the `.md` file.
     /// * `force`      — skip the dependent-check; remove even if children or
-    ///                  code references exist.
+    ///   code references exist.
     ///
     /// Returns `Err(RequirementNotFound)` if the ID is unknown.
     // REQ: LLR-0035
@@ -234,15 +234,11 @@ impl ReqEngine {
 
                 self.cache.delete_criterion_links_for_file(&file)?;
                 for tag in &tags {
-                    if tag.tag_type == crate::scanner::TagType::Criterion {
-                        if let Some(index) = tag.criterion_index {
-                            self.cache.insert_criterion_link(
-                                &tag.req_id,
-                                index,
-                                &file,
-                                tag.line,
-                            )?;
-                        }
+                    if tag.tag_type == crate::scanner::TagType::Criterion
+                        && let Some(index) = tag.criterion_index
+                    {
+                        self.cache
+                            .insert_criterion_link(&tag.req_id, index, &file, tag.line)?;
                     }
                 }
 
@@ -469,8 +465,8 @@ impl ReqEngine {
         let impl_refs = self.cache.get_code_refs_for_requirement(req_id)?;
         let test_refs = self.cache.get_verifies_refs(req_id)?;
 
-        let implementation_spans = impl_refs.iter().map(|cr| read_span(cr)).collect::<Vec<_>>();
-        let test_spans = test_refs.iter().map(|cr| read_span(cr)).collect::<Vec<_>>();
+        let implementation_spans = impl_refs.iter().map(read_span).collect::<Vec<_>>();
+        let test_spans = test_refs.iter().map(read_span).collect::<Vec<_>>();
 
         let triviality_findings = {
             let mut findings = Vec::new();
@@ -790,10 +786,8 @@ impl ReqEngine {
 
             if original != rewritten {
                 migrated.push(path.clone());
-                if !dry_run {
-                    if let Err(e) = std::fs::write(&path, &rewritten) {
-                        errors.push(format!("{}: {e}", path.display()));
-                    }
+                if !dry_run && let Err(e) = std::fs::write(&path, &rewritten) {
+                    errors.push(format!("{}: {e}", path.display()));
                 }
             }
         }
@@ -852,10 +846,10 @@ pub struct MigrateResult {
 // REQ: LLR-0037
 fn sha256_file(path: &Path) -> Result<String> {
     CodeScanner::hash_file(path).map_err(|_| {
-        Error::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("failed to hash {}", path.display()),
-        ))
+        Error::Io(std::io::Error::other(format!(
+            "failed to hash {}",
+            path.display()
+        )))
     })
 }
 

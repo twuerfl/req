@@ -287,20 +287,20 @@ impl ReqIfAdapter {
     /// Map a ReqIF spec-type string to an internal `RequirementType`.
     pub fn map_type(&self, spec_type: &str) -> RequirementType {
         let upper = spec_type.to_uppercase();
-        if let Some(t) = &self.mapping.hlr_type {
-            if upper.contains(&t.to_uppercase()) {
-                return RequirementType::Hlr;
-            }
+        if let Some(t) = &self.mapping.hlr_type
+            && upper.contains(&t.to_uppercase())
+        {
+            return RequirementType::Hlr;
         }
-        if let Some(t) = &self.mapping.llr_type {
-            if upper.contains(&t.to_uppercase()) {
-                return RequirementType::Llr;
-            }
+        if let Some(t) = &self.mapping.llr_type
+            && upper.contains(&t.to_uppercase())
+        {
+            return RequirementType::Llr;
         }
-        if let Some(t) = &self.mapping.tst_type {
-            if upper.contains(&t.to_uppercase()) {
-                return RequirementType::Tst;
-            }
+        if let Some(t) = &self.mapping.tst_type
+            && upper.contains(&t.to_uppercase())
+        {
+            return RequirementType::Tst;
         }
         if upper.contains("HLR") || upper.contains("HIGH") {
             RequirementType::Hlr

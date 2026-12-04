@@ -80,5 +80,5 @@ fn invalid_toml_returns_err() {
     let result = ReqEngine::open(dir.path());
     assert!(result.is_err(), "open should fail on invalid TOML");
     let msg = format!("{:?}", result.err());
-    assert!(msg.len() > 0, "error message should be non-empty");
+    assert!(!msg.is_empty(), "error message should be non-empty");
 }
