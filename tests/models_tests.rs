@@ -2,7 +2,7 @@
 // REQ: TST-0001
 // VERIFIES: LLR-0001
 
-use req_engine::{Requirement, RequirementStatus, RequirementType};
+use req_engine::{Coverage, Requirement, RequirementStatus, RequirementType};
 
 /// Test requirement struct fields exist
 /// Verifies: TST-0001 TC-001
@@ -117,4 +117,39 @@ fn test_requirement_status_conversion() {
     // Default
     let default_status = RequirementStatus::default();
     assert_eq!(default_status, RequirementStatus::Approved);
+}
+
+/// parse_id returns the requirement type and numeric part
+// VERIFIES: LLR-0001
+#[test]
+fn test_parse_id_returns_type_and_number() {
+    assert_eq!(
+        Requirement::parse_id("HLR-0001"),
+        Some((RequirementType::Hlr, 1))
+    );
+    assert_eq!(
+        Requirement::parse_id("LLR-0123"),
+        Some((RequirementType::Llr, 123))
+    );
+    assert_eq!(
+        Requirement::parse_id("TST-0042"),
+        Some((RequirementType::Tst, 42))
+    );
+}
+
+/// Coverage percentage helpers
+// VERIFIES: LLR-0001
+#[test]
+fn test_coverage_percent() {
+    let cov = Coverage {
+        hlr_total: 10,
+        hlr_with_llr: 8,
+        llr_total: 50,
+        llr_implemented: 45,
+        llr_tested: 30,
+        orphan_code: 5,
+    };
+    assert!((cov.hlr_coverage_percent() - 80.0).abs() < 0.01);
+    assert!((cov.llr_implementation_percent() - 90.0).abs() < 0.01);
+    assert!((cov.llr_test_percent() - 60.0).abs() < 0.01);
 }

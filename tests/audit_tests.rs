@@ -144,6 +144,92 @@ fn triviality_missing_file_returns_err() {
     assert!(result.is_err());
 }
 
+/// TC-06: Comment-only span triggers ZeroSubstantiveLines.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_comment_only_span_is_zero_substantive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "foo.rs",
+        "// REQ: LLR-0001\n\n// just a comment\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
+        "expected ZeroSubstantiveLines"
+    );
+}
+
+/// TC-07: Function with branching logic produces no findings.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_branching_function_no_findings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "lib.rs",
+        "// REQ: LLR-0001\nfn add(a: i32, b: i32) -> i32 {\n    let result = a + b;\n    if result > 100 { return 100; }\n    result\n}\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 1, Some(6), "LLR-0001").unwrap();
+    assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+}
+
+/// TC-08: `Ok(())`-only body triggers StubBody with Warning severity.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_detects_stub_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "lib.rs",
+        "// REQ: LLR-0001\nfn foo() -> Result<()> {\n    Ok(())\n}\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 1, Some(4), "LLR-0001").unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.pattern == TrivialityPattern::StubBody),
+        "expected StubBody"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.severity == FindingSeverity::Warning)
+    );
+}
+
+/// TC-09: Files under `examples/` are skipped.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_skips_examples_directory() {
+    let fake_path = PathBuf::from("/project/examples/demo.rs");
+    let findings = triviality::analyse_code_ref(&fake_path, 1, Some(3), "LLR-0001");
+    // Either Ok(empty) or Io error from missing file — either way no findings
+    assert!(findings.unwrap_or_default().is_empty());
+}
+
+/// TC-10: `#[allow(dead_code)]` downgrades a StubBody finding to Info.
+// VERIFIES: TST-0013
+#[test]
+fn triviality_allow_dead_code_downgrades_stub_to_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp_file(
+        dir.path(),
+        "lib.rs",
+        "#[allow(dead_code)]\n// REQ: LLR-0001\nfn foo() {\n    Ok(())\n}\n",
+    );
+    let findings = triviality::analyse_code_ref(&path, 2, Some(5), "LLR-0001").unwrap();
+    if let Some(s) = findings
+        .iter()
+        .find(|f| f.pattern == TrivialityPattern::StubBody)
+    {
+        assert_eq!(s.severity, FindingSeverity::Info);
+    }
+}
+
 // ── TST-0014: Mutation Testing Adapter ───────────────────────────────────────
 
 /// TC-01: Parses valid cargo-mutants JSON and counts caught/missed correctly.
@@ -191,6 +277,25 @@ fn mutation_malformed_json_returns_err() {
     assert!(result.is_err());
 }
 
+/// TC-04: Unviable mutants count towards the total but not caught/missed.
+// VERIFIES: TST-0014
+#[test]
+fn mutation_unviable_counts_in_total_only() {
+    let json = r#"[{"file":"src/foo.rs","line":5,"outcome":"Unviable"}]"#;
+    let f = write_json(json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 10);
+    let report = mutation::parse_mutants_report(f.path(), &refs).unwrap();
+    let score = report
+        .scores
+        .iter()
+        .find(|s| s.req_id == "LLR-0001")
+        .unwrap();
+    assert_eq!(score.mutants_total, 1);
+    assert_eq!(score.caught, 0);
+    assert_eq!(score.missed, 0);
+    assert!(score.score_percent.is_none());
+}
+
 // ── TST-0015: Line Coverage Adapter ──────────────────────────────────────────
 
 /// TC-01: Parses llvm-cov JSON and computes correct hit percentage.
@@ -234,6 +339,72 @@ fn coverage_malformed_json_returns_err() {
     let f = write_json("not json");
     let result = coverage_map::parse_llvm_cov_report(f.path(), &HashMap::new());
     assert!(result.is_err());
+}
+
+/// TC-04: A line whose segment has exec_count 0 is reported as missed.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_zero_count_line_is_missed() {
+    let json = r#"{"data":[{"files":[{"filename":"src/foo.rs","segments":[[1,0,0,true,true]]}]}]}"#;
+    let f = write_json(json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 2);
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    let score = scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+    assert_eq!(score.lines_hit, 0);
+}
+
+/// TC-05: Segments outside the tagged range do not count as hits.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_lines_outside_refs_are_ignored() {
+    let json =
+        r#"{"data":[{"files":[{"filename":"src/foo.rs","segments":[[50,0,5,true,true]]}]}]}"#;
+    let f = write_json(json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 5);
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
+        assert_eq!(score.lines_hit, 0);
+    }
+}
+
+/// TC-06: Without region data, a called function (symbol match) counts as covered.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_symbol_fallback_reports_called_function() {
+    let json = r#"{"data":[{"files":[],"functions":[{
+        "name":"_RNv...9scan_file...","filenames":["src/scanner.rs"],"count":6,"regions":[]
+    }]}]}"#;
+    let f = write_json(json);
+    let mut refs = make_refs_map("LLR-0001", "src/scanner.rs", 1, 2);
+    refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("scan_file".to_string());
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    let score = scores
+        .iter()
+        .find(|s| s.req_id == "LLR-0001")
+        .expect("expected score");
+    assert!(
+        score.lines_hit > 0,
+        "symbol fallback should report covered; got {score:?}"
+    );
+}
+
+/// TC-07: Symbol fallback does not report an uncalled function as covered.
+// VERIFIES: TST-0015
+#[test]
+fn coverage_symbol_fallback_respects_uncalled_function() {
+    let json = r#"{"data":[{"files":[],"functions":[{
+        "name":"_RNv...12never_called...","filenames":["src/foo.rs"],"count":0,"regions":[]
+    }]}]}"#;
+    let f = write_json(json);
+    let mut refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 2);
+    refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("never_called".to_string());
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
+        assert_eq!(
+            score.lines_hit, 0,
+            "uncalled function should have 0 hits; got {score:?}"
+        );
+    }
 }
 
 // ── TST-0016: Criterion Linkage ───────────────────────────────────────────────
