@@ -138,7 +138,7 @@ fn collect_identities(
         let entry = ids.entry(cr.req_id.clone()).or_default();
 
         for line_num in cr.line..end {
-            if let Ok(hunk) = blame.get_line(line_num) {
+            if let Some(hunk) = blame.get_line(line_num) {
                 let commit_id = hunk.orig_commit_id();
                 if let Ok(commit) = repo.find_commit(commit_id) {
                     // Check for Req-Agent-Session trailer

@@ -130,15 +130,15 @@ impl ReqIfAdapter {
                     .map_err(|e| Error::Parse(format!("attribute_values is not a dict: {}", e)))?;
 
                 let id = self
-                    .extract_attribute(&attributes, &self.mapping.id_attribute)?
+                    .extract_attribute(attributes, &self.mapping.id_attribute)?
                     .unwrap_or_else(|| format!("REQ-{}", requirements.len() + 1));
 
                 let text = self
-                    .extract_attribute(&attributes, &self.mapping.text_attribute)?
+                    .extract_attribute(attributes, &self.mapping.text_attribute)?
                     .unwrap_or_default();
 
                 let title = if let Some(title_attr) = &self.mapping.title_attribute {
-                    self.extract_attribute(&attributes, title_attr)?
+                    self.extract_attribute(attributes, title_attr)?
                         .unwrap_or_else(|| id.clone())
                 } else {
                     id.clone()
@@ -146,7 +146,7 @@ impl ReqIfAdapter {
 
                 let status = if let Some(status_attr) = &self.mapping.status_attribute {
                     let status_str = self
-                        .extract_attribute(&attributes, status_attr)?
+                        .extract_attribute(attributes, status_attr)?
                         .unwrap_or_else(|| "draft".to_string());
                     self.map_status(&status_str)
                 } else {
@@ -161,7 +161,7 @@ impl ReqIfAdapter {
                 let req_type = self.map_type(&spec_type);
 
                 let parent = if let Some(parent_attr) = &self.mapping.parent_attribute {
-                    self.extract_attribute(&attributes, parent_attr)?
+                    self.extract_attribute(attributes, parent_attr)?
                 } else {
                     None
                 };
@@ -263,12 +263,11 @@ impl ReqIfAdapter {
             if let Ok(s) = value.extract::<String>() {
                 return Ok(Some(s));
             }
-            if let Ok(dict) = value.downcast::<PyDict>() {
-                if let Ok(Some(v)) = dict.get_item("value") {
-                    if let Ok(s) = v.extract::<String>() {
-                        return Ok(Some(s));
-                    }
-                }
+            if let Ok(dict) = value.downcast::<PyDict>()
+                && let Ok(Some(v)) = dict.get_item("value")
+                && let Ok(s) = v.extract::<String>()
+            {
+                return Ok(Some(s));
             }
         }
         Ok(None)
