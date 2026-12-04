@@ -60,7 +60,6 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: clippy + test --features git,reqif
-        # Overrides the Windows-only PYO3_PYTHON from .cargo/config.toml
         run: |
           export PYO3_PYTHON="$(which python)"
           cargo clippy --workspace --all-targets --features git,reqif -- -D warnings
