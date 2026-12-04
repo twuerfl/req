@@ -83,6 +83,11 @@ impl ReqEngine {
     // ── Requirements ──────────────────────────────────────────────────────────
 
     /// Create a new requirement and write it to disk + cache.
+    ///
+    /// The requirement files are loaded first, so the new ID never collides
+    /// with a file that is not yet in the cache (e.g. a fresh clone before the
+    /// first `req scan`). An existing file is never overwritten.
+    // REQ: LLR-0006
     pub fn create_requirement(
         &self,
         req_type: RequirementType,
@@ -90,6 +95,7 @@ impl ReqEngine {
         parent: Option<&str>,
         status: RequirementStatus,
     ) -> Result<Requirement> {
+        self.load_requirements_from_disk()?;
         let existing_ids = self.cache.get_all_ids()?;
         let id = Requirement::generate_id(req_type, &existing_ids);
 
@@ -103,16 +109,46 @@ impl ReqEngine {
         req.parent = parent.map(str::to_string);
         req.status = status;
 
-        let md = MarkdownAdapter::new();
-        md.write(&[req.clone()], &self.base)?;
+        let path = self.requirement_path(&req);
+        if path.exists() {
+            return Err(Error::DuplicateId(format!(
+                "{} ({} already exists)",
+                req.id,
+                path.display()
+            )));
+        }
+
+        self.write_requirement_files(std::slice::from_ref(&req))?;
         self.cache.upsert_requirement(&req)?;
 
         Ok(req)
     }
 
+    /// Path of a requirement's file below the configured `requirements_dir`.
+    pub fn requirement_path(&self, req: &Requirement) -> PathBuf {
+        MarkdownAdapter::path_in_requirements_dir(&self.config.requirements_path(&self.base), req)
+    }
+
+    /// Write requirement files below the configured `requirements_dir`.
+    // REQ: LLR-0008
+    pub fn write_requirement_files(&self, requirements: &[Requirement]) -> Result<()> {
+        MarkdownAdapter::new()
+            .write_to_requirements_dir(requirements, &self.config.requirements_path(&self.base))
+    }
+
+    /// Write requirement files and upsert them into the cache.
+    pub fn store_requirements(&self, requirements: &[Requirement]) -> Result<()> {
+        for req in requirements {
+            self.cache.upsert_requirement(req)?;
+        }
+        self.write_requirement_files(requirements)
+    }
+
     /// Remove a requirement from disk and/or the cache.
     ///
-    /// * `cache_only` — purge cache entries without deleting the `.md` file.
+    /// * `cache_only` — purge cache entries without deleting the `.md` file
+    ///   (repair scenario). Because the file is authoritative, the next `scan`
+    ///   loads the requirement again while the file exists.
     /// * `force`      — skip the dependent-check; remove even if children or
     ///   code references exist.
     ///
@@ -145,10 +181,8 @@ impl ReqEngine {
                     file_deleted = true;
                 }
             } else {
-                // Derive path from the standard layout when source_file is absent
-                let derived = crate::adapter::markdown::MarkdownAdapter::get_requirement_path(
-                    &self.base, &req,
-                );
+                // Derive path from the configured layout when source_file is absent
+                let derived = self.requirement_path(&req);
                 if derived.exists() {
                     std::fs::remove_file(&derived)?;
                     file_deleted = true;
@@ -275,20 +309,38 @@ impl ReqEngine {
         })
     }
 
-    /// Load every requirement file under `requirements_dir` into the cache.
+    /// Synchronise the requirement table with the files under `requirements_dir`.
     ///
     /// Requirement files are the authoritative store; this makes `scan` rebuild
     /// the requirement table from disk, e.g. after `cache.db` was deleted or in a
     /// fresh clone. Existing cache rows are updated in place (code refs and
-    /// import status are preserved).
+    /// import status are preserved). Cached requirements whose file no longer
+    /// exists are purged. A file that exists but fails to parse is left alone
+    /// so a typo does not wipe its code references.
     // REQ: LLR-0004
     fn load_requirements_from_disk(&self) -> Result<()> {
         let req_dir = self.config.requirements_path(&self.base);
         if !req_dir.is_dir() {
             return Ok(());
         }
-        for req in MarkdownAdapter::new().read(&req_dir)? {
-            self.cache.upsert_requirement(&req)?;
+        let on_disk = MarkdownAdapter::new().read(&req_dir)?;
+        let loaded: std::collections::HashSet<&str> =
+            on_disk.iter().map(|r| r.id.as_str()).collect();
+        for req in &on_disk {
+            self.cache.upsert_requirement(req)?;
+        }
+        for id in self.cache.get_all_ids()? {
+            if loaded.contains(id.as_str()) {
+                continue;
+            }
+            let Some(req) = self.cache.get_requirement(&id)? else {
+                continue;
+            };
+            let file_exists = req.source_file.as_deref().is_some_and(Path::exists)
+                || self.requirement_path(&req).exists();
+            if !file_exists {
+                self.cache.purge_requirement(&id)?;
+            }
         }
         Ok(())
     }
@@ -705,17 +757,14 @@ impl ReqEngine {
             _ => return Err(Error::Config(format!("Unknown import format: {}", format))),
         };
 
-        for req in &requirements {
-            let mut req = req.clone();
-            if let Some(p) = provenance {
+        let mut requirements = requirements;
+        if let Some(p) = provenance {
+            for req in &mut requirements {
                 req.attributes
                     .insert("provenance".to_string(), p.to_string());
             }
-            self.cache.upsert_requirement(&req)?;
         }
-
-        let md = MarkdownAdapter::new();
-        md.write(&requirements, &self.base)?;
+        self.store_requirements(&requirements)?;
 
         // Record import source so staleness can be detected on future scans
         let abs_input = if input.is_absolute() {
@@ -744,8 +793,7 @@ impl ReqEngine {
         let result = crate::ai_import::import_suggestions(suggestions, &self.cache, &options)?;
 
         if !options.dry_run && !result.imported.is_empty() {
-            let md = MarkdownAdapter::new();
-            md.write(&result.imported, &self.base)?;
+            self.write_requirement_files(&result.imported)?;
 
             // Record import source for staleness detection
             if let Some(ref path) = source_path {
@@ -772,11 +820,12 @@ impl ReqEngine {
     /// If `dry_run` is true the files are parsed and validated but not written.
     /// Returns a [`MigrateResult`] describing what was (or would be) changed.
     pub fn migrate(&self, dry_run: bool) -> Result<MigrateResult> {
-        let req_dir = self.base.join("requirements");
+        let req_dir = self.config.requirements_path(&self.base);
         if !req_dir.exists() {
-            return Err(Error::Config(
-                "No requirements/ directory found. Is this a req project?".to_string(),
-            ));
+            return Err(Error::Config(format!(
+                "No requirements directory found at {}. Is this a req project?",
+                req_dir.display()
+            )));
         }
 
         let adapter = MarkdownAdapter::new();
@@ -786,7 +835,10 @@ impl ReqEngine {
         let mut errors = Vec::new();
 
         for req in &requirements {
-            let path = MarkdownAdapter::get_requirement_path(&self.base, req);
+            let path = req
+                .source_file
+                .clone()
+                .unwrap_or_else(|| self.requirement_path(req));
 
             // Read the on-disk content and the re-serialised form.
             let original = match std::fs::read_to_string(&path) {

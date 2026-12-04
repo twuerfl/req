@@ -234,3 +234,33 @@ fn test_remove_purges_import_sources_row() {
         "import_sources row must be purged on removal"
     );
 }
+
+/// TC-0036-08: `--cache-only` lasts until the next scan — the file on disk is
+/// authoritative, so scan restores the requirement.
+// VERIFIES: LLR-0035
+#[test]
+fn test_remove_cache_only_is_restored_by_next_scan() {
+    let tmp = TempDir::new().unwrap();
+    let engine = setup(&tmp);
+
+    let req = engine
+        .create_requirement(
+            RequirementType::Hlr,
+            "Test HLR",
+            None,
+            RequirementStatus::Approved,
+        )
+        .unwrap();
+    engine.remove_requirement(&req.id, true, false).unwrap();
+    assert!(engine.cache().get_requirement(&req.id).unwrap().is_none());
+
+    engine.scan(None, false).unwrap();
+    assert!(
+        engine.cache().get_requirement(&req.id).unwrap().is_some(),
+        "scan must reload the requirement from its file"
+    );
+
+    engine.remove_requirement(&req.id, false, false).unwrap();
+    engine.scan(None, false).unwrap();
+    assert!(engine.cache().get_requirement(&req.id).unwrap().is_none());
+}

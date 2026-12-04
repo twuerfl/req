@@ -411,3 +411,111 @@ fn test_cache_rebuild_from_disk_after_deleting_cache_db() {
     );
     assert_eq!(snapshot(&engine), before);
 }
+
+/// TC-007: Cached requirements carry their aliases (in file order) and
+/// attributes; re-upserting replaces them instead of merging.
+// VERIFIES: LLR-0004
+#[test]
+fn test_cache_returns_aliases_and_attributes() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(&temp_dir.path().join("test.db"), 0).unwrap();
+
+    let mut req = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "X".to_string(),
+    );
+    req.aliases = vec!["_z_first".to_string(), "_a_second".to_string()];
+    req.attributes
+        .insert("provenance".to_string(), "ai-generated".to_string());
+    cache.upsert_requirement(&req).unwrap();
+
+    let got = cache.get_requirement("LLR-0001").unwrap().unwrap();
+    assert_eq!(got.aliases, req.aliases);
+    assert_eq!(got.attributes, req.attributes);
+    let all = cache.get_all_requirements().unwrap();
+    assert_eq!(all[0].aliases, req.aliases);
+
+    req.aliases = vec!["_only".to_string()];
+    req.attributes.clear();
+    cache.upsert_requirement(&req).unwrap();
+    let got = cache.get_requirement("LLR-0001").unwrap().unwrap();
+    assert_eq!(got.aliases, vec!["_only".to_string()]);
+    assert!(got.attributes.is_empty(), "stale attributes kept");
+}
+
+/// TC-008: scan purges cached requirements whose file was deleted, but keeps
+/// one whose file still exists and merely fails to parse.
+// VERIFIES: LLR-0004
+#[test]
+fn test_scan_purges_requirements_whose_file_is_gone() {
+    use req_engine::ReqEngine;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    ReqEngine::init(base, Some("purge")).unwrap();
+    let engine = ReqEngine::open(base).unwrap();
+    let gone = engine
+        .create_requirement(
+            RequirementType::Hlr,
+            "Gone",
+            None,
+            RequirementStatus::Approved,
+        )
+        .unwrap();
+    let broken = engine
+        .create_requirement(
+            RequirementType::Hlr,
+            "Broken",
+            None,
+            RequirementStatus::Approved,
+        )
+        .unwrap();
+    let kept = engine
+        .create_requirement(
+            RequirementType::Hlr,
+            "Kept",
+            None,
+            RequirementStatus::Approved,
+        )
+        .unwrap();
+
+    std::fs::remove_file(engine.requirement_path(&gone)).unwrap();
+    std::fs::write(engine.requirement_path(&broken), "no frontmatter").unwrap();
+
+    for clear in [false, true] {
+        engine.scan(None, clear).unwrap();
+        let ids: Vec<String> = engine
+            .list_requirements(None)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(!ids.contains(&gone.id), "clear={clear}: {ids:?}");
+        assert!(ids.contains(&broken.id), "clear={clear}: {ids:?}");
+        assert!(ids.contains(&kept.id), "clear={clear}: {ids:?}");
+    }
+}
+
+/// TC-009: Repeated scans of unchanged files keep `modified` stable.
+// VERIFIES: LLR-0004
+// VERIFIES: LLR-0003
+#[test]
+fn test_scan_keeps_modified_timestamp_stable() {
+    use req_engine::ReqEngine;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    ReqEngine::init(base, Some("stable")).unwrap();
+    let engine = ReqEngine::open(base).unwrap();
+    let req = engine
+        .create_requirement(RequirementType::Hlr, "H", None, RequirementStatus::Approved)
+        .unwrap();
+
+    engine.scan(None, false).unwrap();
+    let first = engine.cache().get_requirement(&req.id).unwrap().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    engine.scan(None, true).unwrap();
+    let second = engine.cache().get_requirement(&req.id).unwrap().unwrap();
+    assert_eq!(first.modified, second.modified);
+}

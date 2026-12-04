@@ -245,6 +245,13 @@ impl Cache {
             ],
         )?;
 
+        // Aliases and attributes mirror the requirement file exactly: replace
+        // rather than merge so values removed on disk disappear from the cache.
+        self.conn
+            .execute("DELETE FROM aliases WHERE req_id = ?1", params![req.id])?;
+        self.conn
+            .execute("DELETE FROM attributes WHERE req_id = ?1", params![req.id])?;
+
         for alias in &req.aliases {
             self.conn.execute(
                 "INSERT OR IGNORE INTO aliases (req_id, alias) VALUES (?1, ?2)",
@@ -392,6 +399,32 @@ impl Cache {
         Ok(count > 0)
     }
 
+    /// Aliases of one requirement, in the order they were written.
+    fn load_aliases(&self, req_id: &str) -> std::result::Result<Vec<String>, rusqlite::Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT alias FROM aliases WHERE req_id = ?1 ORDER BY rowid")?;
+        stmt.query_map(params![req_id], |row| row.get(0))?.collect()
+    }
+
+    /// Key/value attributes of one requirement.
+    fn load_attributes(
+        &self,
+        req_id: &str,
+    ) -> std::result::Result<std::collections::HashMap<String, String>, rusqlite::Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key, value FROM attributes WHERE req_id = ?1")?;
+        stmt.query_map(params![req_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        })?
+        .collect()
+    }
+
+    // REQ: LLR-0004
     fn row_to_requirement(&self, row: &Row) -> std::result::Result<Requirement, rusqlite::Error> {
         let type_str: String = row.get(1)?;
         let status_str: String = row.get(4)?;
@@ -399,16 +432,18 @@ impl Cache {
         let created_str: String = row.get(7)?;
         let modified_str: String = row.get(8)?;
 
+        let id: String = row.get(0)?;
+
         Ok(Requirement {
-            id: row.get(0)?,
+            id: id.clone(),
             req_type: RequirementType::from_str(&type_str).unwrap_or(RequirementType::Llr),
             title: row.get(2)?,
             text: row.get(3)?,
             status: req_lib::RequirementStatus::from_str(&status_str)
                 .unwrap_or(req_lib::RequirementStatus::Draft),
             parent: row.get(5)?,
-            aliases: Vec::new(),
-            attributes: std::collections::HashMap::new(),
+            aliases: self.load_aliases(&id)?,
+            attributes: self.load_attributes(&id)?,
             source_file: source_file_str.map(PathBuf::from),
             created: chrono::DateTime::parse_from_rfc3339(&created_str)
                 .map(|dt| dt.with_timezone(&chrono::Utc))

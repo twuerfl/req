@@ -353,7 +353,7 @@ impl ReqServer {
 
     /// Remove a requirement from disk and/or the cache.
     #[tool(
-        description = "Remove a requirement by ID. `cache_only` purges cache entries without deleting the .md file. `force` skips the dependent-check. Returns the RemoveResult as JSON."
+        description = "Remove a requirement by ID. `cache_only` purges cache entries without deleting the .md file; the next scan reloads it while the file exists. `force` skips the dependent-check. Returns the RemoveResult as JSON."
     )]
     pub fn req_remove(
         &self,

@@ -26,15 +26,14 @@ fn make_engine(dir: &TempDir) -> ReqEngine {
         RequirementType::Hlr,
         "Top-Level".to_string(),
     );
-    engine.cache().upsert_requirement(&hlr).unwrap();
-
     let mut llr = Requirement::new(
         "LLR-0001".to_string(),
         RequirementType::Llr,
         "Low-Level".to_string(),
     );
     llr.parent = Some("HLR-0001".to_string());
-    engine.cache().upsert_requirement(&llr).unwrap();
+    // Requirement files are authoritative, so the fixture writes them too.
+    engine.store_requirements(&[hlr, llr]).unwrap();
 
     engine
 }
@@ -521,12 +520,14 @@ fn test_mcp_import_ai_dry_run() {
         .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     assert_eq!(json["imported"].as_array().unwrap().len(), 1);
-    // The requirement should not have been written to disk
-    let req_dir = dir.path().join("requirements/llr");
-    let files: Vec<_> = std::fs::read_dir(&req_dir)
-        .map(|it| it.filter_map(|e| e.ok()).collect())
-        .unwrap_or_default();
-    assert!(files.is_empty(), "dry-run should not write files");
+    // The suggested requirement should not have been written to disk
+    let id = json["imported"][0]["id"].as_str().unwrap();
+    let file = dir.path().join(format!("requirements/llr/{id}.md"));
+    assert!(
+        !file.exists(),
+        "dry-run should not write {}",
+        file.display()
+    );
 }
 
 // ── TC-012: req_migrate ────────────────────────────────────────────────────

@@ -114,7 +114,31 @@ def _xml_id(text):
     return "".join(c if c.isalnum() or c in "-_." else "_" for c in text)
 
 
+class _IdRegistry:
+    """Hands out XML IDs that are unique within one exported document.
+
+    Sanitising names can map different inputs onto the same ID (e.g. "Sys Req"
+    and "Sys_Req"); later claimants get a numeric suffix instead of silently
+    overwriting the first definition.
+    """
+
+    def __init__(self, reserved=()):
+        self._used = set(reserved)
+
+    def claim(self, base):
+        candidate, n = base, 2
+        while candidate in self._used:
+            candidate = f"{base}_{n}"
+            n += 1
+        self._used.add(candidate)
+        return candidate
+
+
 def _build_bundle(items, title, timestamp):
+    ids = _IdRegistry(
+        [item["identifier"] for item in items]
+        + ["_req_dt_string", "_req_spec_type", "_req_specification", "_req_header"]
+    )
     datatype = ReqIFDataTypeDefinitionString(
         identifier="_req_dt_string",
         last_change=timestamp,
@@ -133,10 +157,12 @@ def _build_bundle(items, title, timestamp):
 
     spec_types = []
     attr_ids = {}
+    type_ids = {}
     for type_name, names in type_attrs.items():
+        type_ids[type_name] = ids.claim(f"_req_sot_{_xml_id(type_name)}")
         definitions = []
         for name in names:
-            attr_id = f"_req_ad_{_xml_id(type_name)}_{_xml_id(name)}"
+            attr_id = ids.claim(f"_req_ad_{_xml_id(type_name)}_{_xml_id(name)}")
             attr_ids[(type_name, name)] = attr_id
             definitions.append(
                 SpecAttributeDefinition(
@@ -149,7 +175,7 @@ def _build_bundle(items, title, timestamp):
             )
         spec_types.append(
             ReqIFSpecObjectType(
-                identifier=f"_req_sot_{_xml_id(type_name)}",
+                identifier=type_ids[type_name],
                 last_change=timestamp,
                 long_name=type_name,
                 attribute_definitions=definitions,
@@ -179,13 +205,13 @@ def _build_bundle(items, title, timestamp):
             ReqIFSpecObject(
                 identifier=item["identifier"],
                 attributes=attributes,
-                spec_object_type=f"_req_sot_{_xml_id(type_name)}",
+                spec_object_type=type_ids[type_name],
                 last_change=timestamp,
             )
         )
         hierarchy.append(
             ReqIFSpecHierarchy(
-                identifier=f"_req_sh_{_xml_id(item['identifier'])}",
+                identifier=ids.claim(f"_req_sh_{_xml_id(item['identifier'])}"),
                 spec_object=item["identifier"],
                 level=1,
                 last_change=timestamp,

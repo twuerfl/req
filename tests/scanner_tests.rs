@@ -183,3 +183,34 @@ fn some_function() {
     // Orphan END-REQ should be ignored
     assert_eq!(tags.len(), 0);
 }
+
+/// A rustfmt-wrapped multi-line attribute between the tag and the `fn` (with
+/// brackets inside its string) is skipped, so the tag still covers the body.
+// VERIFIES: LLR-0002
+#[test]
+fn test_lookahead_skips_multiline_attribute() {
+    let code = r#"impl S {
+    // REQ: LLR-0025
+    /// Doc comment.
+    #[tool(
+        description = "Parse a [report] and ] return scores."
+    )]
+    pub fn req_audit_coverage(
+        &self,
+    ) -> Result<(), ()> {
+        let x = [1, 2];
+        Ok(())
+    }
+}
+"#;
+    let mut file = NamedTempFile::with_suffix(".rs").unwrap();
+    file.write_all(code.as_bytes()).unwrap();
+    let tags = CodeScanner::new().scan_file(file.path()).unwrap();
+    let tag = tags
+        .iter()
+        .find(|t| t.req_id == "LLR-0025" && t.tag_type == TagType::Req)
+        .unwrap();
+    assert_eq!(tag.symbol.as_deref(), Some("req_audit_coverage"));
+    assert_eq!(tag.line, 7, "anchor must be the fn line");
+    assert_eq!(tag.line_end, Some(13), "exclusive end after closing brace");
+}

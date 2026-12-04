@@ -53,9 +53,19 @@ impl MarkdownAdapter {
     }
 
     /// Parse a single markdown file into a requirement
+    ///
+    /// `created`/`modified` come from the file's modification time, so repeated
+    /// scans of an unchanged file yield identical timestamps.
+    // REQ: LLR-0003
     fn parse_file(&self, path: &Path) -> Result<Requirement> {
         let content = fs::read_to_string(path)?;
-        self.parse_content(&content, Some(path.to_path_buf()))
+        let mut req = self.parse_content(&content, Some(path.to_path_buf()))?;
+        if let Ok(mtime) = fs::metadata(path).and_then(|m| m.modified()) {
+            let ts: chrono::DateTime<chrono::Utc> = mtime.into();
+            req.created = ts;
+            req.modified = ts;
+        }
+        Ok(req)
     }
 
     // REQ: LLR-0003
@@ -249,11 +259,32 @@ impl MarkdownAdapter {
         String::from_utf8(buf).map_err(|e| Error::Parse(e.to_string()))
     }
 
-    /// Get the file path for a requirement based on its type and base directory
+    /// Get the file path for a requirement in the default `requirements/` layout
+    /// below the project root `base`.
     pub fn get_requirement_path(base: &Path, req: &Requirement) -> std::path::PathBuf {
-        let subdir = req.req_type.as_str();
-        let filename = format!("{}.md", req.id);
-        base.join("requirements").join(subdir).join(filename)
+        Self::path_in_requirements_dir(&base.join("requirements"), req)
+    }
+
+    /// Get the file path for a requirement below an explicit requirements
+    /// directory (`<req_dir>/<type>/<ID>.md`).
+    pub fn path_in_requirements_dir(req_dir: &Path, req: &Requirement) -> std::path::PathBuf {
+        req_dir
+            .join(req.req_type.as_str())
+            .join(format!("{}.md", req.id))
+    }
+
+    /// Write requirements below an explicit requirements directory, e.g. the
+    /// configured `requirements_dir`.
+    // REQ: LLR-0003
+    pub fn write_to_requirements_dir(
+        &self,
+        requirements: &[Requirement],
+        req_dir: &Path,
+    ) -> Result<()> {
+        for req in requirements {
+            self.write_file(req, &Self::path_in_requirements_dir(req_dir, req))?;
+        }
+        Ok(())
     }
 }
 

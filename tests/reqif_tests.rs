@@ -356,3 +356,94 @@ fn reqif_reexport_preserves_identifier_and_is_deterministic() {
     let again = adapter.read(&first).unwrap();
     assert_eq!(again[0].aliases, vec!["_obj_hlr1".to_string()]);
 }
+
+/// TC-008 — Through the engine (store, cache rebuild, scan, list) a re-export
+/// keeps the imported ReqIF identifiers and is byte-identical across scans.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_reexport_via_engine_keeps_identifiers_across_scans() {
+    use req_engine::ReqEngine;
+
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("sample.reqif");
+    let dir = tempfile::TempDir::new().unwrap();
+    let base = dir.path();
+    ReqEngine::init(base, Some("reqif")).unwrap();
+    let adapter = ReqIfAdapter::new();
+    {
+        let engine = ReqEngine::open(base).unwrap();
+        engine
+            .store_requirements(&adapter.read(&fixture).unwrap())
+            .unwrap();
+    }
+    // Rebuild from the Markdown files only.
+    std::fs::remove_file(base.join(".req/cache.db")).unwrap();
+
+    let export = |name: &str| {
+        let engine = ReqEngine::open(base).unwrap();
+        engine.scan(None, false).unwrap();
+        let path = base.join(name);
+        adapter
+            .write(&engine.list_requirements(None).unwrap(), &path)
+            .unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let first = export("a.reqif");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let second = export("b.reqif");
+
+    assert!(first.contains(r#"IDENTIFIER="_obj_hlr1""#), "{first}");
+    assert!(first.contains(r#"IDENTIFIER="_obj_llr1""#), "{first}");
+    assert_eq!(first, second, "re-export after rescan must be identical");
+}
+
+/// TC-009 — Upper-case extensions are accepted and type/attribute names that
+/// sanitise to the same XML ID still yield unique IDENTIFIERs.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_uppercase_extension_and_unique_identifiers() {
+    let mapping = ReqIfMapping {
+        hlr_type: Some("Sys Req".to_string()),
+        llr_type: Some("Sys_Req".to_string()),
+        ..ReqIfMapping::default()
+    };
+    let adapter = ReqIfAdapter::with_mapping(mapping);
+    let reqs = vec![
+        reqif_requirement(
+            "HLR-0001",
+            RequirementType::Hlr,
+            "H",
+            "h",
+            RequirementStatus::Approved,
+        ),
+        reqif_requirement(
+            "LLR-0001",
+            RequirementType::Llr,
+            "L",
+            "l",
+            RequirementStatus::Draft,
+        ),
+    ];
+    let dir = tempfile::TempDir::new().unwrap();
+    for name in ["OUT.REQIF", "OUT.REQIFZ"] {
+        let path = dir.path().join(name);
+        adapter.write(&reqs, &path).unwrap();
+        let back = adapter.read(&path).unwrap();
+        assert_eq!(back.len(), 2, "{name}");
+        assert_eq!(back[0].req_type, RequirementType::Hlr, "{name}");
+        assert_eq!(back[1].req_type, RequirementType::Llr, "{name}");
+    }
+
+    let xml = std::fs::read_to_string(dir.path().join("OUT.REQIF")).unwrap();
+    let ids: Vec<&str> = xml
+        .split("IDENTIFIER=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let unique: std::collections::HashSet<&&str> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "duplicate IDENTIFIER in {ids:?}");
+}

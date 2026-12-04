@@ -359,7 +359,19 @@ fn find_executable_line(lines: &[&str], from_line: usize) -> Option<(usize, Opti
     let start_idx = from_line; // from_line is 1-based → first line after tag is index from_line
     let end_idx = (start_idx + MAX_LOOKAHEAD).min(lines.len());
 
+    // Open `[` count of an attribute spanning several lines, e.g. a
+    // rustfmt-wrapped `#[tool(\n description = "..."\n)]`.
+    let mut attr_depth: i32 = 0;
     for (idx, line) in lines.iter().enumerate().take(end_idx).skip(start_idx) {
+        if attr_depth > 0 {
+            attr_depth += bracket_delta(line);
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#[") || trimmed.starts_with("#![") {
+            attr_depth = bracket_delta(line).max(0);
+            continue;
+        }
         if is_lookahead_skip_line(line) {
             continue;
         }
@@ -368,6 +380,53 @@ fn find_executable_line(lines: &[&str], from_line: usize) -> Option<(usize, Opti
         return Some((idx + 1, symbol)); // convert back to 1-based
     }
     None
+}
+
+/// Net change in `[`/`]` nesting on `line`, ignoring brackets inside string
+/// and char literals and after a `//` comment.
+// REQ: LLR-0002
+fn bracket_delta(line: &str) -> i32 {
+    let mut delta = 0;
+    let mut in_str = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_str {
+            match ch {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '\'' => {
+                // Skip a char literal like '[' or '\]'; lifetimes have no
+                // closing quote and are left untouched.
+                let mut probe = chars.clone();
+                let lit_len = match probe.next() {
+                    Some('\\') => {
+                        probe.next();
+                        2
+                    }
+                    Some(_) => 1,
+                    None => 0,
+                };
+                if lit_len > 0 && probe.next() == Some('\'') {
+                    for _ in 0..=lit_len {
+                        chars.next();
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'/') => break,
+            '[' => delta += 1,
+            ']' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 /// Find the 1-based line number of the closing brace that ends the function

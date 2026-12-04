@@ -83,6 +83,7 @@ struct ReqIfItem {
 const BRIDGE_SOURCE: &str = include_str!("reqif_bridge.py");
 
 #[cfg(feature = "reqif")]
+// REQ: LLR-0009
 fn load_bridge(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Bound<'_, pyo3::types::PyModule>> {
     use std::ffi::CString;
     let code = CString::new(BRIDGE_SOURCE).map_err(|e| {
@@ -93,6 +94,7 @@ fn load_bridge(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Bound<'_, pyo3::typ
 
 /// True if `s` is usable as a ReqIF IDENTIFIER (xsd:ID / NCName subset).
 #[cfg(feature = "reqif")]
+// REQ: LLR-0009
 fn is_xml_id(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -101,6 +103,7 @@ fn is_xml_id(s: &str) -> bool {
 
 /// Replace every character that is not valid in a ReqIF IDENTIFIER.
 #[cfg(feature = "reqif")]
+// REQ: LLR-0009
 fn sanitize_xml_id(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -113,14 +116,45 @@ fn sanitize_xml_id(s: &str) -> String {
         .collect()
 }
 
+/// `true` for `.reqif` / `.reqifz` paths, ignoring ASCII case (`EXPORT.REQIFZ`).
+// REQ: LLR-0009
+fn has_reqif_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("reqif") || e.eq_ignore_ascii_case("reqifz"))
+        .unwrap_or(false)
+}
+
+/// Timestamp written to the ReqIF header and to every LAST-CHANGE.
+///
+/// `SOURCE_DATE_EPOCH` (reproducible-builds convention) wins when set;
+/// otherwise the newest `modified` of the exported requirements is used, so
+/// exporting the same requirement files twice yields byte-identical output.
+#[cfg(feature = "reqif")]
+// REQ: LLR-0009
+fn export_timestamp(requirements: &[Requirement]) -> chrono::DateTime<chrono::Utc> {
+    if let Some(ts) = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+    {
+        return ts;
+    }
+    requirements
+        .iter()
+        .map(|r| r.modified)
+        .max()
+        .unwrap_or_default()
+}
+
 /// ReqIF adapter for importing and exporting requirements
 pub struct ReqIfAdapter {
     mapping: ReqIfMapping,
 }
 
 impl ReqIfAdapter {
-    // REQ: LLR-0009
     /// Create with default mapping
+    // REQ: LLR-0009
     pub fn new() -> Self {
         Self {
             mapping: ReqIfMapping::default(),
@@ -128,12 +162,14 @@ impl ReqIfAdapter {
     }
 
     /// Create with custom mapping
+    // REQ: LLR-0009
     pub fn with_mapping(mapping: ReqIfMapping) -> Self {
         Self { mapping }
     }
 
     /// Convert plain ReqIF spec objects into requirements using the mapping.
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn items_to_requirements(&self, items: Vec<ReqIfItem>) -> Vec<Requirement> {
         let mut requirements = Vec::with_capacity(items.len());
         for item in items {
@@ -172,6 +208,7 @@ impl ReqIfAdapter {
 
     /// Convert requirements into plain ReqIF spec objects using the mapping.
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn requirements_to_items(&self, requirements: &[Requirement]) -> Vec<ReqIfItem> {
         requirements
             .iter()
@@ -209,6 +246,7 @@ impl ReqIfAdapter {
 
     /// ReqIF SPEC-OBJECT-TYPE name used on export for a requirement type.
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn type_name(&self, req_type: RequirementType) -> String {
         let configured = match req_type {
             RequirementType::Hlr => &self.mapping.hlr_type,
@@ -221,6 +259,7 @@ impl ReqIfAdapter {
     }
 
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn import_reqif(&self, path: &Path) -> Result<Vec<Requirement>> {
         use pyo3::prelude::*;
 
@@ -244,19 +283,14 @@ impl ReqIfAdapter {
     }
 
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0009
     fn export_reqif(&self, requirements: &[Requirement], path: &Path) -> Result<()> {
         use pyo3::prelude::*;
         use pyo3::types::PyDict;
 
         let items = self.requirements_to_items(requirements);
         let path_str = path.to_string_lossy().to_string();
-        // Deterministic timestamp: identical requirements yield identical files.
-        let timestamp = requirements
-            .iter()
-            .map(|r| r.modified)
-            .max()
-            .unwrap_or_default()
-            .to_rfc3339();
+        let timestamp = export_timestamp(requirements).to_rfc3339();
 
         Python::with_gil(|py| -> PyResult<()> {
             let py_items = items
@@ -281,6 +315,7 @@ impl ReqIfAdapter {
     }
 
     /// Map a ReqIF status string to an internal `RequirementStatus`.
+    // REQ: LLR-0009
     pub fn map_status(&self, status: &str) -> RequirementStatus {
         let lower = status.to_lowercase();
         if let Some(mapped) = self.mapping.status_mapping.get(&lower) {
@@ -291,6 +326,7 @@ impl ReqIfAdapter {
     }
 
     /// Map a ReqIF spec-type string to an internal `RequirementType`.
+    // REQ: LLR-0009
     pub fn map_type(&self, spec_type: &str) -> RequirementType {
         let upper = spec_type.to_uppercase();
         if let Some(t) = &self.mapping.hlr_type
@@ -329,14 +365,11 @@ impl RequirementAdapter for ReqIfAdapter {
         "reqif"
     }
 
+    // REQ: LLR-0009
     fn read(&self, source: &Path) -> Result<Vec<Requirement>> {
         #[cfg(feature = "reqif")]
         {
-            if source
-                .extension()
-                .map(|e| e == "reqif" || e == "reqifz")
-                .unwrap_or(false)
-            {
+            if has_reqif_extension(source) {
                 return self.import_reqif(source);
             }
             Err(Error::Parse(
@@ -352,9 +385,15 @@ impl RequirementAdapter for ReqIfAdapter {
         }
     }
 
+    // REQ: LLR-0009
     fn write(&self, requirements: &[Requirement], target: &Path) -> Result<()> {
         #[cfg(feature = "reqif")]
         {
+            if !has_reqif_extension(target) {
+                return Err(Error::Parse(
+                    "Target must be a .reqif or .reqifz file".to_string(),
+                ));
+            }
             self.export_reqif(requirements, target)
         }
         #[cfg(not(feature = "reqif"))]
@@ -366,9 +405,8 @@ impl RequirementAdapter for ReqIfAdapter {
         }
     }
 
+    // REQ: LLR-0009
     fn can_handle(&self, path: &Path) -> bool {
-        path.extension()
-            .map(|e| e == "reqif" || e == "reqifz")
-            .unwrap_or(false)
+        has_reqif_extension(path)
     }
 }

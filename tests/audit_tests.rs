@@ -489,7 +489,8 @@ fn audit_criteria_linked_after_scan() {
     );
     req.text = "## Acceptance criteria\n- [ ] Do the thing\n".to_string();
     req.status = RequirementStatus::Approved;
-    engine.cache().upsert_requirement(&req).unwrap();
+    // Requirement files are authoritative: scan drops cache-only rows.
+    engine.store_requirements(&[req]).unwrap();
 
     // Write a source file with the CRITERION tag
     let src = dir.path().join("src");

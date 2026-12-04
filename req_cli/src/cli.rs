@@ -178,7 +178,8 @@ pub enum Commands {
     Remove {
         /// Requirement ID to remove (e.g. LLR-0042)
         id: String,
-        /// Purge cache entries only — do not delete the .md file
+        /// Purge cache entries only — do not delete the .md file.
+        /// The next `req scan` reloads the requirement while its file exists.
         #[arg(long)]
         cache_only: bool,
         /// Skip dependency check (remove even if children or code refs exist)
@@ -711,12 +712,7 @@ impl Cli {
             }
         }
 
-        for req in &requirements {
-            engine.cache().upsert_requirement(req)?;
-        }
-
-        use req_engine::adapter::MarkdownAdapter;
-        MarkdownAdapter::new().write(&requirements, base)?;
+        engine.store_requirements(&requirements)?;
 
         println!(
             "{} Imported {} requirements from ReqIF",
@@ -760,7 +756,9 @@ impl Cli {
             ReqIfMapping::default()
         };
 
-        let requirements = engine.cache().get_all_requirements()?;
+        // Sorted and with aliases, so re-exports reuse the original ReqIF
+        // identifiers and produce stable output.
+        let requirements = engine.list_requirements(None)?;
         let adapter = ReqIfAdapter::with_mapping(reqif_mapping);
         adapter.write(&requirements, output)?;
 
