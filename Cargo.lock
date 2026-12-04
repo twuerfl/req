@@ -1129,7 +1129,6 @@ name = "req"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "clap",
  "req_cli",
  "req_engine",
  "req_lib",

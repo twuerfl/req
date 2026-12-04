@@ -21,8 +21,8 @@ exclude = [
 ]
 
 [dependencies]
-req_cli = { path = "req_cli" }
-clap = { version = "4", features = ["derive"] }
+# Needed so the `git` / `reqif` features below can forward to the engine.
+req_engine = { path = "req_engine" }
 
 [features]
 reqif = ["req_engine/reqif"]

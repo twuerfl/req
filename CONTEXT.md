@@ -59,7 +59,8 @@ cargo build --features git,reqif
 #   $env:PYO3_PYTHON = "C:/Program Files/Python313/python.exe"
 
 # Install locally
-cargo install --path .
+cargo install --path req_cli      # req
+cargo install --path req_mcp      # req-mcp-server
 ```
 
 ## Code Style
