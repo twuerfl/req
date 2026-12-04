@@ -344,3 +344,70 @@ fn test_calculate_coverage() {
     assert_eq!(coverage.llr_total, 1);
     assert_eq!(coverage.llr_implemented, 1);
 }
+
+/// TC-006: Deleting cache.db and running scan rebuilds identical list/coverage
+// VERIFIES: LLR-0004
+#[test]
+fn test_cache_rebuild_from_disk_after_deleting_cache_db() {
+    use req_engine::ReqEngine;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    ReqEngine::init(base, Some("rebuild")).unwrap();
+
+    let snapshot = |engine: &ReqEngine| {
+        let mut ids: Vec<String> = engine
+            .list_requirements(None)
+            .unwrap()
+            .into_iter()
+            .map(|r| format!("{}|{}|{:?}", r.id, r.status, r.parent))
+            .collect();
+        ids.sort();
+        let cov = serde_json::to_string(&engine.coverage().unwrap()).unwrap();
+        (ids, cov)
+    };
+
+    let before = {
+        let engine = ReqEngine::open(base).unwrap();
+        let hlr = engine
+            .create_requirement(
+                RequirementType::Hlr,
+                "Parent",
+                None,
+                RequirementStatus::Approved,
+            )
+            .unwrap();
+        let llr = engine
+            .create_requirement(
+                RequirementType::Llr,
+                "Child",
+                Some(&hlr.id),
+                RequirementStatus::Approved,
+            )
+            .unwrap();
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("lib.rs"),
+            format!("// REQ: {}\npub fn f() -> i32 {{\n    1 + 1\n}}\n", llr.id),
+        )
+        .unwrap();
+        engine.scan(Some(&src), true).unwrap();
+        snapshot(&engine)
+    };
+    assert_eq!(before.0.len(), 2, "expected HLR + LLR before rebuild");
+
+    let engine = ReqEngine::open(base).unwrap();
+    let cache_path = engine.config.cache_path(base);
+    drop(engine);
+    std::fs::remove_file(&cache_path).unwrap();
+
+    let engine = ReqEngine::open(base).unwrap();
+    let result = engine.scan(Some(&base.join("src")), false).unwrap();
+    assert!(
+        result.undefined_refs.is_empty(),
+        "requirements must be loaded before tags are resolved: {:?}",
+        result.undefined_refs
+    );
+    assert_eq!(snapshot(&engine), before);
+}

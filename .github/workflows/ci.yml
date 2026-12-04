@@ -21,7 +21,7 @@ jobs:
     name: fmt + clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -38,19 +38,21 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
+      # arch_tests expect the req / req-mcp-server binaries in target/debug
+      - run: cargo build --workspace
       - run: cargo test --workspace
 
   test-features:
     name: test (features git,reqif)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - run: pip install reqif
@@ -62,6 +64,7 @@ jobs:
       - name: clippy + test --features git,reqif
         run: |
           export PYO3_PYTHON="$(which python)"
+          cargo build --workspace --features git,reqif
           cargo clippy --workspace --all-targets --features git,reqif -- -D warnings
           cargo test --workspace --features git,reqif
 
@@ -69,7 +72,7 @@ jobs:
     name: requirements gate (self-hosted)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}

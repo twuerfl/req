@@ -184,6 +184,8 @@ impl ReqEngine {
             self.cache.clear_code_refs()?;
         }
 
+        self.load_requirements_from_disk()?;
+
         let source_dirs: Vec<PathBuf> = if let Some(s) = source_override {
             vec![s.to_path_buf()]
         } else {
@@ -271,6 +273,24 @@ impl ReqEngine {
             undefined_refs,
             missing_dirs,
         })
+    }
+
+    /// Load every requirement file under `requirements_dir` into the cache.
+    ///
+    /// Requirement files are the authoritative store; this makes `scan` rebuild
+    /// the requirement table from disk, e.g. after `cache.db` was deleted or in a
+    /// fresh clone. Existing cache rows are updated in place (code refs and
+    /// import status are preserved).
+    // REQ: LLR-0004
+    fn load_requirements_from_disk(&self) -> Result<()> {
+        let req_dir = self.config.requirements_path(&self.base);
+        if !req_dir.is_dir() {
+            return Ok(());
+        }
+        for req in MarkdownAdapter::new().read(&req_dir)? {
+            self.cache.upsert_requirement(&req)?;
+        }
+        Ok(())
     }
 
     // ── Analysis ──────────────────────────────────────────────────────────────
