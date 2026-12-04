@@ -2,8 +2,8 @@
 // REQ: TST-0003
 // VERIFIES: LLR-0003
 
-use req_engine::adapter::markdown::MarkdownAdapter;
 use req_engine::adapter::RequirementAdapter;
+use req_engine::adapter::markdown::MarkdownAdapter;
 use req_engine::{Requirement, RequirementStatus, RequirementType};
 
 /// Test that parser extracts YAML frontmatter and body text
@@ -48,7 +48,7 @@ HLR content here.
 "#;
     let adapter = MarkdownAdapter::new();
     let req = adapter.parse_content(hlr_content, None).unwrap();
-    
+
     assert_eq!(req.req_type, RequirementType::Hlr);
     assert_eq!(req.status, RequirementStatus::Draft);
 }
@@ -91,7 +91,7 @@ This has no YAML frontmatter.
 "#;
     let adapter = MarkdownAdapter::new();
     let result = adapter.parse_content(content, None);
-    
+
     assert!(result.is_err());
 }
 
@@ -109,7 +109,7 @@ Content here.
 "#;
     let adapter = MarkdownAdapter::new();
     let result = adapter.parse_content(content, None);
-    
+
     assert!(result.is_err());
 }
 
@@ -119,7 +119,7 @@ Content here.
 fn test_write_requirement() {
     let temp_dir = tempfile::tempdir().unwrap();
     let adapter = MarkdownAdapter::new();
-    
+
     let req = Requirement {
         id: "HLR-TEST".to_string(),
         req_type: RequirementType::Hlr,
@@ -153,7 +153,7 @@ fn test_write_requirement() {
 fn test_roundtrip() {
     let temp_dir = tempfile::tempdir().unwrap();
     let adapter = MarkdownAdapter::new();
-    
+
     let original = Requirement {
         id: "LLR-ROUNDTRIP".to_string(),
         req_type: RequirementType::Llr,
@@ -178,10 +178,10 @@ fn test_roundtrip() {
     // Read back
     let file_path = temp_dir.path().join("requirements/llr/LLR-ROUNDTRIP.md");
     let read_reqs = adapter.read(&file_path).unwrap();
-    
+
     assert_eq!(read_reqs.len(), 1);
     let read_req = &read_reqs[0];
-    
+
     assert_eq!(read_req.id, original.id);
     assert_eq!(read_req.req_type, original.req_type);
     assert_eq!(read_req.title, original.title);
@@ -194,7 +194,7 @@ fn test_roundtrip() {
 fn test_directory_scanning() {
     let temp_dir = tempfile::tempdir().unwrap();
     let adapter = MarkdownAdapter::new();
-    
+
     // Create multiple requirement files
     let req1 = Requirement {
         id: "HLR-001".to_string(),
@@ -228,7 +228,7 @@ fn test_directory_scanning() {
 
     // Scan directory
     let requirements = adapter.read(temp_dir.path()).unwrap();
-    
+
     assert!(requirements.len() >= 2);
 }
 
@@ -238,18 +238,18 @@ fn test_directory_scanning() {
 fn test_can_handle() {
     let temp_dir = tempfile::tempdir().unwrap();
     let adapter = MarkdownAdapter::new();
-    
+
     // Create a .md file
     let md_file = temp_dir.path().join("test.md");
     std::fs::write(&md_file, "---\nid: TEST-001\ntype: hlr\n---\n\nContent").unwrap();
-    
+
     // Create non-md files
     let txt_file = temp_dir.path().join("test.txt");
     std::fs::write(&txt_file, "content").unwrap();
-    
+
     // Should handle .md files that exist
     assert!(adapter.can_handle(&md_file));
-    
+
     // Should not handle other files
     assert!(!adapter.can_handle(&txt_file));
 }

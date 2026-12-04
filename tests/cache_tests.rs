@@ -12,16 +12,20 @@ use std::path::PathBuf;
 fn test_schema_creation() {
     let temp_dir = tempfile::tempdir().unwrap();
     let cache_path = temp_dir.path().join("test.db");
-    
+
     let cache = Cache::open(&cache_path, 0).unwrap();
-    
+
     // Verify database file was created
     assert!(cache_path.exists());
-    
+
     // Verify we can perform operations (tables exist)
-    let req = Requirement::new("HLR-TEST".to_string(), RequirementType::Hlr, "Test".to_string());
+    let req = Requirement::new(
+        "HLR-TEST".to_string(),
+        RequirementType::Hlr,
+        "Test".to_string(),
+    );
     cache.upsert_requirement(&req).unwrap();
-    
+
     let retrieved = cache.get_requirement("HLR-TEST").unwrap();
     assert!(retrieved.is_some());
 }
@@ -56,7 +60,7 @@ fn test_upsert_requirement_insert() {
 
     let retrieved = cache.get_requirement("LLR-0001").unwrap();
     assert!(retrieved.is_some());
-    
+
     let retrieved = retrieved.unwrap();
     assert_eq!(retrieved.id, "LLR-0001");
     assert_eq!(retrieved.title, "Test Requirement");
@@ -72,7 +76,11 @@ fn test_upsert_requirement_update() {
     let cache = Cache::open(&cache_path, 0).unwrap();
 
     // Insert initial requirement
-    let mut req = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Original Title".to_string());
+    let mut req = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Original Title".to_string(),
+    );
     req.status = RequirementStatus::Draft;
     cache.upsert_requirement(&req).unwrap();
 
@@ -99,17 +107,21 @@ fn test_file_hash_tracking() {
     std::fs::write(&file_path, "fn main() {}").unwrap();
 
     let hash = "abc123";
-    
+
     // Store hash
     cache.update_file_hash(&file_path, hash).unwrap();
-    
+
     // Retrieve hash
     let retrieved = cache.get_file_hash(&file_path).unwrap();
     assert_eq!(retrieved, Some(hash.to_string()));
-    
+
     // Check if file has changed
     assert!(!cache.file_has_changed(&file_path, hash).unwrap());
-    assert!(cache.file_has_changed(&file_path, "different_hash").unwrap());
+    assert!(
+        cache
+            .file_has_changed(&file_path, "different_hash")
+            .unwrap()
+    );
 }
 
 /// Test code reference operations
@@ -121,7 +133,11 @@ fn test_code_ref_operations() {
     let cache = Cache::open(&cache_path, 0).unwrap();
 
     // First create a requirement (needed for FK constraint)
-    let req = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Test".to_string());
+    let req = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Test".to_string(),
+    );
     cache.upsert_requirement(&req).unwrap();
 
     // Insert code reference
@@ -133,9 +149,9 @@ fn test_code_ref_operations() {
         hash: Some("hash123".to_string()),
         symbol: Some("main".to_string()),
     };
-    
+
     cache.insert_code_ref(&code_ref).unwrap();
-    
+
     // Retrieve code refs
     let refs = cache.get_code_refs_for_requirement("LLR-0001").unwrap();
     assert_eq!(refs.len(), 1);
@@ -152,10 +168,18 @@ fn test_link_operations() {
     let cache = Cache::open(&cache_path, 0).unwrap();
 
     // Create requirements first
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "HLR".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "HLR".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
-    
-    let llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "LLR".to_string());
+
+    let llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "LLR".to_string(),
+    );
     cache.upsert_requirement(&llr).unwrap();
 
     // Insert link
@@ -164,18 +188,16 @@ fn test_link_operations() {
         target: "LLR-0001".to_string(),
         link_type: LinkType::References,
     };
-    
+
     cache.insert_link(&link).unwrap();
-    
+
     // Retrieve all links
     let links = cache.get_all_links().unwrap();
     assert!(!links.is_empty());
-    
-    let found = links.iter().find(|l| 
-        l.source == "HLR-0001" && 
-        l.target == "LLR-0001" && 
-        l.link_type == LinkType::References
-    );
+
+    let found = links.iter().find(|l| {
+        l.source == "HLR-0001" && l.target == "LLR-0001" && l.link_type == LinkType::References
+    });
     assert!(found.is_some());
 }
 
@@ -210,17 +232,29 @@ fn test_get_requirements_by_type() {
     let cache = Cache::open(&cache_path, 0).unwrap();
 
     // Insert HLR and LLR
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "HLR".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "HLR".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
-    
-    let llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "LLR".to_string());
+
+    let llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "LLR".to_string(),
+    );
     cache.upsert_requirement(&llr).unwrap();
 
-    let hlr_reqs = cache.get_requirements_by_type(RequirementType::Hlr).unwrap();
+    let hlr_reqs = cache
+        .get_requirements_by_type(RequirementType::Hlr)
+        .unwrap();
     assert_eq!(hlr_reqs.len(), 1);
     assert_eq!(hlr_reqs[0].id, "HLR-0001");
 
-    let llr_reqs = cache.get_requirements_by_type(RequirementType::Llr).unwrap();
+    let llr_reqs = cache
+        .get_requirements_by_type(RequirementType::Llr)
+        .unwrap();
     assert_eq!(llr_reqs.len(), 1);
     assert_eq!(llr_reqs[0].id, "LLR-0001");
 }
@@ -233,7 +267,11 @@ fn test_requirement_exists() {
     let cache_path = temp_dir.path().join("test.db");
     let cache = Cache::open(&cache_path, 0).unwrap();
 
-    let req = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Test".to_string());
+    let req = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Test".to_string(),
+    );
     cache.upsert_requirement(&req).unwrap();
 
     assert!(cache.requirement_exists("HLR-0001").unwrap());
@@ -249,7 +287,11 @@ fn test_clear_cache() {
     let cache = Cache::open(&cache_path, 0).unwrap();
 
     // Insert data
-    let req = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Test".to_string());
+    let req = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Test".to_string(),
+    );
     cache.upsert_requirement(&req).unwrap();
 
     // Clear
@@ -269,10 +311,18 @@ fn test_calculate_coverage() {
     let cache = Cache::open(&cache_path, 0).unwrap();
 
     // Create HLR with LLR child
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "HLR".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "HLR".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
-    
-    let mut llr = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "LLR".to_string());
+
+    let mut llr = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "LLR".to_string(),
+    );
     llr.parent = Some("HLR-0001".to_string());
     cache.upsert_requirement(&llr).unwrap();
 
@@ -288,7 +338,7 @@ fn test_calculate_coverage() {
     cache.insert_code_ref(&code_ref).unwrap();
 
     let coverage = cache.calculate_coverage().unwrap();
-    
+
     assert_eq!(coverage.hlr_total, 1);
     assert_eq!(coverage.hlr_with_llr, 1);
     assert_eq!(coverage.llr_total, 1);

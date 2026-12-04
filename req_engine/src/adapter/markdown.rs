@@ -70,8 +70,8 @@ impl MarkdownAdapter {
         let req_type = RequirementType::from_str(&frontmatter.req_type)
             .ok_or_else(|| Error::InvalidRequirementType(frontmatter.req_type.clone()))?;
 
-        let status = RequirementStatus::from_str(&frontmatter.status)
-            .unwrap_or(RequirementStatus::Draft);
+        let status =
+            RequirementStatus::from_str(&frontmatter.status).unwrap_or(RequirementStatus::Draft);
 
         let title = frontmatter.title.clone().unwrap_or_else(|| {
             self.extract_title(body)

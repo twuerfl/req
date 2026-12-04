@@ -3,16 +3,20 @@
 // VERIFIES: LLR-0012
 // VERIFIES: LLR-0013
 
-use req_engine::{Requirement, RequirementType, RequirementStatus};
 use req_engine::ai_import::{AiSuggestion, AiSuggestions, ImportOptions, import_suggestions};
 use req_engine::cache::Cache;
+use req_engine::{Requirement, RequirementStatus, RequirementType};
 
 fn make_cache(dir: &std::path::Path) -> Cache {
     Cache::open(&dir.join("test.db"), 0).unwrap()
 }
 
 fn suggestions(items: Vec<AiSuggestion>) -> AiSuggestions {
-    AiSuggestions { source: Some("test-model".to_string()), generated_at: None, suggestions: items }
+    AiSuggestions {
+        source: Some("test-model".to_string()),
+        generated_at: None,
+        suggestions: items,
+    }
 }
 
 /// TC-001: All AI-imported requirements are forced to draft status.
@@ -89,7 +93,11 @@ fn test_import_rejects_duplicate_id() {
     let cache = make_cache(dir.path());
 
     // Pre-populate cache with an existing requirement
-    let existing = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Existing".to_string());
+    let existing = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Existing".to_string(),
+    );
     cache.upsert_requirement(&existing).unwrap();
 
     let batch = suggestions(vec![AiSuggestion {
@@ -115,7 +123,11 @@ fn test_import_accepts_llr_with_valid_parent() {
     let cache = make_cache(dir.path());
 
     // Parent must exist
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Parent".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Parent".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
 
     let batch = suggestions(vec![AiSuggestion {
@@ -149,7 +161,10 @@ fn test_import_dry_run_does_not_persist() {
         rationale: None,
     }]);
 
-    let opts = ImportOptions { dry_run: true, ..Default::default() };
+    let opts = ImportOptions {
+        dry_run: true,
+        ..Default::default()
+    };
     let result = import_suggestions(batch, &cache, &opts).unwrap();
 
     // Result reports would-be imported, but nothing is in cache
@@ -211,7 +226,10 @@ fn test_verify_provenance_missing_file() {
     std::fs::create_dir_all(dir.path().join(".req")).unwrap();
 
     let status = provenance::verify_provenance(dir.path(), "HLR-0099", None).unwrap();
-    assert!(!status.file_exists, "non-existent requirement should show file_exists=false");
+    assert!(
+        !status.file_exists,
+        "non-existent requirement should show file_exists=false"
+    );
 }
 
 /// TC-006d: verify_provenance detects hash match and tool_version presence.
@@ -255,7 +273,8 @@ fn test_check_all_provenance_detects_manual_edit() {
     )
     .unwrap();
 
-    let cache = req_engine::cache::Cache::open(&dir.path().join(".req").join("cache.db"), 0).unwrap();
+    let cache =
+        req_engine::cache::Cache::open(&dir.path().join(".req").join("cache.db"), 0).unwrap();
     let req = Requirement::new(
         "HLR-0001".to_string(),
         RequirementType::Hlr,

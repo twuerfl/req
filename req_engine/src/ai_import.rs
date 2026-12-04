@@ -6,8 +6,8 @@
 //! The `provenance` field records the origin system (e.g. "claude-3-7",
 //! "gpt-4o", "doors-export") for audit trails.
 
-use crate::cache::Cache;
 use crate::Result;
+use crate::cache::Cache;
 use req_lib::{Requirement, RequirementStatus, RequirementType};
 use std::collections::HashSet;
 use std::path::Path;
@@ -120,10 +120,9 @@ pub fn import_suggestions(
                     continue;
                 }
                 if existing_ids.contains(provided_id) {
-                    result.skipped.push((
-                        provided_id.clone(),
-                        "ID already exists".to_string(),
-                    ));
+                    result
+                        .skipped
+                        .push((provided_id.clone(), "ID already exists".to_string()));
                     continue;
                 }
                 provided_id.clone()

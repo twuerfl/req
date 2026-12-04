@@ -6,8 +6,8 @@
 //! TC-001 through TC-005 and TC-007 (TST-0012) compile and run in the default build.
 //! TC-006 (TST-0012) and TC-001/TC-002 (TST-0034) are gated on `#[cfg(feature = "reqif")]`.
 
-use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 use req_engine::adapter::RequirementAdapter;
+use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 use req_engine::{RequirementStatus, RequirementType};
 use std::path::Path;
 
@@ -64,7 +64,10 @@ fn map_status_known_values() {
     let adapter = ReqIfAdapter::new();
     assert_eq!(adapter.map_status("approved"), RequirementStatus::Approved);
     assert_eq!(adapter.map_status("draft"), RequirementStatus::Draft);
-    assert_eq!(adapter.map_status("deprecated"), RequirementStatus::Deprecated);
+    assert_eq!(
+        adapter.map_status("deprecated"),
+        RequirementStatus::Deprecated
+    );
     assert_eq!(adapter.map_status("rejected"), RequirementStatus::Rejected);
 }
 
@@ -150,7 +153,10 @@ fn import_fixture_reqif_yields_correct_types() {
     assert!(result.is_ok(), "import failed: {:?}", result.err());
 
     let reqs = result.unwrap();
-    assert!(!reqs.is_empty(), "expected at least one requirement from fixture");
+    assert!(
+        !reqs.is_empty(),
+        "expected at least one requirement from fixture"
+    );
 
     for req in &reqs {
         assert!(
@@ -216,8 +222,10 @@ fn reqif_roundtrip_preserves_ids_and_titles() {
         );
     }
 
-    let original_titles: std::collections::HashMap<&str, &str> =
-        original.iter().map(|r| (r.id.as_str(), r.title.as_str())).collect();
+    let original_titles: std::collections::HashMap<&str, &str> = original
+        .iter()
+        .map(|r| (r.id.as_str(), r.title.as_str()))
+        .collect();
     for req in &imported {
         if let Some(&orig_title) = original_titles.get(req.id.as_str()) {
             assert_eq!(

@@ -12,10 +12,10 @@ use crate::scanner::CodeScanner;
 use crate::trace::{ImpactResult, TraceGaps, TraceGraph, ValidationIssue};
 use crate::{Error, Result};
 use req_lib::{
-    AiExport, AuditBundle, AuditCriterion, AUDIT_PROMPT_HINT, AUDIT_SCHEMA_VERSION,
-    CodeRef, Coverage, CriteriaReport, CriterionStatus, IndependenceResult,
-    Link, LinkType, LineCoverageScore, MutationReport, Requirement, RequirementStatus,
-    RequirementType, SourceSpan, TrivialityReport,
+    AUDIT_PROMPT_HINT, AUDIT_SCHEMA_VERSION, AiExport, AuditBundle, AuditCriterion, CodeRef,
+    Coverage, CriteriaReport, CriterionStatus, IndependenceResult, LineCoverageScore, Link,
+    LinkType, MutationReport, Requirement, RequirementStatus, RequirementType, SourceSpan,
+    TrivialityReport,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -147,8 +147,7 @@ impl ReqEngine {
             } else {
                 // Derive path from the standard layout when source_file is absent
                 let derived = crate::adapter::markdown::MarkdownAdapter::get_requirement_path(
-                    &self.base,
-                    &req,
+                    &self.base, &req,
                 );
                 if derived.exists() {
                     std::fs::remove_file(&derived)?;
@@ -166,10 +165,7 @@ impl ReqEngine {
 
     /// List requirements, optionally filtered by type.
     // REQ: LLR-0034
-    pub fn list_requirements(
-        &self,
-        filter: Option<RequirementType>,
-    ) -> Result<Vec<Requirement>> {
+    pub fn list_requirements(&self, filter: Option<RequirementType>) -> Result<Vec<Requirement>> {
         let mut reqs = match filter {
             Some(t) => self.cache.get_requirements_by_type(t),
             None => self.cache.get_all_requirements(),
@@ -183,11 +179,7 @@ impl ReqEngine {
     /// Scan source directories for requirement tags.
     ///
     /// Returns a `ScanResult` with counts — no I/O to the terminal.
-    pub fn scan(
-        &self,
-        source_override: Option<&Path>,
-        clear: bool,
-    ) -> Result<ScanResult> {
+    pub fn scan(&self, source_override: Option<&Path>, clear: bool) -> Result<ScanResult> {
         if clear {
             self.cache.clear_code_refs()?;
         }
@@ -244,7 +236,12 @@ impl ReqEngine {
                 for tag in &tags {
                     if tag.tag_type == crate::scanner::TagType::Criterion {
                         if let Some(index) = tag.criterion_index {
-                            self.cache.insert_criterion_link(&tag.req_id, index, &file, tag.line)?;
+                            self.cache.insert_criterion_link(
+                                &tag.req_id,
+                                index,
+                                &file,
+                                tag.line,
+                            )?;
                         }
                     }
                 }
@@ -318,7 +315,9 @@ impl ReqEngine {
         // Re-use graph.validate() but inject the import flags from the full gaps
         let mut issues = graph.validate_with_gaps(full_gaps);
         issues.sort_by(|a, b| {
-            a.requirement_id.as_deref().unwrap_or("")
+            a.requirement_id
+                .as_deref()
+                .unwrap_or("")
                 .cmp(b.requirement_id.as_deref().unwrap_or(""))
                 .then(a.message.cmp(&b.message))
         });
@@ -356,8 +355,12 @@ impl ReqEngine {
         let mut by_req: HashMap<String, Vec<req_lib::TrivialityFinding>> = HashMap::new();
 
         for cr in &refs {
-            let findings = triviality::analyse_code_ref(&cr.file, cr.line, cr.line_end, &cr.req_id)?;
-            by_req.entry(cr.req_id.clone()).or_default().extend(findings);
+            let findings =
+                triviality::analyse_code_ref(&cr.file, cr.line, cr.line_end, &cr.req_id)?;
+            by_req
+                .entry(cr.req_id.clone())
+                .or_default()
+                .extend(findings);
         }
 
         Ok(by_req
@@ -378,7 +381,11 @@ impl ReqEngine {
         let mut criteria_texts: Vec<String> = Vec::new();
         for line in req.text.lines() {
             let stripped = line.trim();
-            if let Some(rest) = stripped.strip_prefix("- [ ]").or_else(|| stripped.strip_prefix("- [x]")).or_else(|| stripped.strip_prefix("- [X]")) {
+            if let Some(rest) = stripped
+                .strip_prefix("- [ ]")
+                .or_else(|| stripped.strip_prefix("- [x]"))
+                .or_else(|| stripped.strip_prefix("- [X]"))
+            {
                 criteria_texts.push(rest.trim().to_string());
             }
         }
@@ -395,7 +402,13 @@ impl ReqEngine {
                 let linked = !matching.is_empty();
                 let test_file = matching.first().map(|(_, f, _)| f.clone());
                 let test_line = matching.first().map(|(_, _, l)| *l);
-                CriterionStatus { index, text: text.clone(), linked, test_file, test_line }
+                CriterionStatus {
+                    index,
+                    text: text.clone(),
+                    linked,
+                    test_file,
+                    test_line,
+                }
             })
             .collect();
 
@@ -413,7 +426,11 @@ impl ReqEngine {
             }
         }
 
-        Ok(CriteriaReport { req_id: req_id.to_string(), criteria, warnings })
+        Ok(CriteriaReport {
+            req_id: req_id.to_string(),
+            criteria,
+            warnings,
+        })
     }
 
     /// Parse a `cargo mutants --json` report and return per-LLR scores.
@@ -458,7 +475,12 @@ impl ReqEngine {
         let triviality_findings = {
             let mut findings = Vec::new();
             for cr in &impl_refs {
-                findings.extend(triviality::analyse_code_ref(&cr.file, cr.line, cr.line_end, req_id)?);
+                findings.extend(triviality::analyse_code_ref(
+                    &cr.file,
+                    cr.line,
+                    cr.line_end,
+                    req_id,
+                )?);
             }
             findings
         };
@@ -468,16 +490,20 @@ impl ReqEngine {
             .criteria
             .iter()
             .map(|cs| {
-                let test_locations = cs.test_file.as_ref().map(|f| {
-                    vec![SourceSpan {
-                        req_id: req_id.to_string(),
-                        file: f.clone(),
-                        line: cs.test_line.unwrap_or(0),
-                        line_end: None,
-                        source_text: String::new(),
-                        read_warning: None,
-                    }]
-                }).unwrap_or_default();
+                let test_locations = cs
+                    .test_file
+                    .as_ref()
+                    .map(|f| {
+                        vec![SourceSpan {
+                            req_id: req_id.to_string(),
+                            file: f.clone(),
+                            line: cs.test_line.unwrap_or(0),
+                            line_end: None,
+                            source_text: String::new(),
+                            read_warning: None,
+                        }]
+                    })
+                    .unwrap_or_default();
                 AuditCriterion {
                     index: cs.index,
                     text: cs.text.clone(),
@@ -534,9 +560,15 @@ impl ReqEngine {
     // REQ: LLR-0031
     pub fn audit_independence(&self, req_id: Option<&str>) -> Result<IndependenceResult> {
         let (impl_refs, test_refs) = if let Some(id) = req_id {
-            (self.cache.get_code_refs_for_requirement(id)?, self.cache.get_verifies_refs(id)?)
+            (
+                self.cache.get_code_refs_for_requirement(id)?,
+                self.cache.get_verifies_refs(id)?,
+            )
         } else {
-            (self.cache.get_all_code_refs()?, self.cache.get_all_verifies_refs()?)
+            (
+                self.cache.get_all_code_refs()?,
+                self.cache.get_all_verifies_refs()?,
+            )
         };
         independence::check_independence(&self.base, &impl_refs, &test_refs)
     }
@@ -556,11 +588,20 @@ impl ReqEngine {
         for refs in map.values_mut() {
             // Sort so that entries with Some(line_end) come before None.
             refs.sort_by(|a, b| {
-                let key_a = (a.file.to_string_lossy().into_owned(), a.line, a.line_end.unwrap_or(0));
-                let key_b = (b.file.to_string_lossy().into_owned(), b.line, b.line_end.unwrap_or(0));
+                let key_a = (
+                    a.file.to_string_lossy().into_owned(),
+                    a.line,
+                    a.line_end.unwrap_or(0),
+                );
+                let key_b = (
+                    b.file.to_string_lossy().into_owned(),
+                    b.line,
+                    b.line_end.unwrap_or(0),
+                );
                 key_b.cmp(&key_a) // descending: largest line_end first
             });
-            let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<(String, usize)> =
+                std::collections::HashSet::new();
             refs.retain(|cr| seen.insert((cr.file.to_string_lossy().into_owned(), cr.line)));
         }
         Ok(map)
@@ -576,10 +617,12 @@ impl ReqEngine {
         match format {
             "json" => {
                 let mut requirements: Vec<Requirement> = if let Some(req_id) = id {
-                    vec![graph
-                        .get_requirement(req_id)
-                        .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
-                        .clone()]
+                    vec![
+                        graph
+                            .get_requirement(req_id)
+                            .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
+                            .clone(),
+                    ]
                 } else {
                     graph.requirements.values().cloned().collect()
                 };
@@ -611,10 +654,12 @@ impl ReqEngine {
             }
             "markdown" | "md" => {
                 let mut requirements: Vec<Requirement> = if let Some(req_id) = id {
-                    vec![graph
-                        .get_requirement(req_id)
-                        .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
-                        .clone()]
+                    vec![
+                        graph
+                            .get_requirement(req_id)
+                            .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
+                            .clone(),
+                    ]
                 } else {
                     graph.requirements.values().cloned().collect()
                 };
@@ -664,7 +709,8 @@ impl ReqEngine {
         };
         if let Ok(hash) = sha256_file(&abs_input) {
             for req in &requirements {
-                self.cache.upsert_import_source(&req.id, &abs_input, &hash)?;
+                self.cache
+                    .upsert_import_source(&req.id, &abs_input, &hash)?;
             }
         }
 
@@ -805,10 +851,12 @@ pub struct MigrateResult {
 /// Compute the SHA-256 hex digest of a file's contents.
 // REQ: LLR-0037
 fn sha256_file(path: &Path) -> Result<String> {
-    CodeScanner::hash_file(path).map_err(|_| Error::Io(std::io::Error::new(
-        std::io::ErrorKind::Other,
-        format!("failed to hash {}", path.display()),
-    )))
+    CodeScanner::hash_file(path).map_err(|_| {
+        Error::Io(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("failed to hash {}", path.display()),
+        ))
+    })
 }
 
 /// Return `path` as a forward-slash string relative to `base`.
@@ -842,4 +890,3 @@ pub struct ScanResult {
     pub undefined_refs: Vec<String>,
     pub missing_dirs: Vec<PathBuf>,
 }
-

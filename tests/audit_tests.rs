@@ -15,8 +15,8 @@
 // VERIFIES: LLR-0032
 
 use req_engine::audit::{coverage_map, independence, mutation, triviality};
-use req_engine::{ReqEngine, Requirement, RequirementStatus, RequirementType};
 use req_engine::cache::Cache;
+use req_engine::{ReqEngine, Requirement, RequirementStatus, RequirementType};
 use req_lib::{CodeRef, FindingSeverity, TrivialityPattern};
 use std::collections::HashMap;
 use std::io::Write;
@@ -40,9 +40,17 @@ fn make_code_ref(req_id: &str, file: &str, line: usize, line_end: usize) -> Code
     }
 }
 
-fn make_refs_map(req_id: &str, file: &str, line: usize, line_end: usize) -> HashMap<String, Vec<CodeRef>> {
+fn make_refs_map(
+    req_id: &str,
+    file: &str,
+    line: usize,
+    line_end: usize,
+) -> HashMap<String, Vec<CodeRef>> {
     let mut m = HashMap::new();
-    m.insert(req_id.to_string(), vec![make_code_ref(req_id, file, line, line_end)]);
+    m.insert(
+        req_id.to_string(),
+        vec![make_code_ref(req_id, file, line, line_end)],
+    );
     m
 }
 
@@ -83,7 +91,9 @@ fn triviality_empty_span_is_zero_substantive() {
     let path = write_tmp_file(dir.path(), "foo.rs", "\n\n\n");
     let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
     assert!(
-        findings.iter().any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
+        findings
+            .iter()
+            .any(|f| f.pattern == TrivialityPattern::ZeroSubstantiveLines),
         "expected ZeroSubstantiveLines"
     );
 }
@@ -96,7 +106,9 @@ fn triviality_assert_true_is_tautological() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_tmp_file(dir.path(), "foo.rs", "fn t() {\n    assert!(true);\n}\n");
     let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
-    let f = findings.iter().find(|f| f.pattern == TrivialityPattern::TautologicalAssertion);
+    let f = findings
+        .iter()
+        .find(|f| f.pattern == TrivialityPattern::TautologicalAssertion);
     assert!(f.is_some(), "expected TautologicalAssertion");
     assert_eq!(f.unwrap().severity, FindingSeverity::Error);
 }
@@ -127,7 +139,8 @@ fn triviality_skips_build_rs() {
 // VERIFIES: TST-0013
 #[test]
 fn triviality_missing_file_returns_err() {
-    let result = triviality::analyse_code_ref(Path::new("/nonexistent/file.rs"), 1, None, "LLR-0001");
+    let result =
+        triviality::analyse_code_ref(Path::new("/nonexistent/file.rs"), 1, None, "LLR-0001");
     assert!(result.is_err());
 }
 
@@ -145,7 +158,11 @@ fn mutation_parses_valid_json() {
     let f = write_json(json);
     let refs = make_refs_map("LLR-0001", "src/foo.rs", 8, 15);
     let report = mutation::parse_mutants_report(f.path(), &refs).unwrap();
-    let score = report.scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+    let score = report
+        .scores
+        .iter()
+        .find(|s| s.req_id == "LLR-0001")
+        .unwrap();
     assert_eq!(score.caught, 1);
     assert_eq!(score.missed, 1);
     assert!((score.score_percent.unwrap() - 50.0).abs() < 0.01);
@@ -202,7 +219,8 @@ fn coverage_parses_valid_json() {
 // CRITERION: TST-0015 #2
 #[test]
 fn coverage_path_normalisation() {
-    let json = r#"{"data":[{"files":[{"filename":"src\\foo.rs","segments":[[1,0,5,true,true]]}]}]}"#;
+    let json =
+        r#"{"data":[{"files":[{"filename":"src\\foo.rs","segments":[[1,0,5,true,true]]}]}]}"#;
     let f = write_json(json);
     let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 2);
     let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
@@ -229,7 +247,9 @@ fn criterion_cache_round_trip() {
     let cache = make_cache(dir.path());
     let file = dir.path().join("test.rs");
 
-    cache.insert_criterion_link("LLR-0001", 2, &file, 42).unwrap();
+    cache
+        .insert_criterion_link("LLR-0001", 2, &file, 42)
+        .unwrap();
     let links = cache.get_criterion_links("LLR-0001").unwrap();
     assert_eq!(links.len(), 1);
     let (idx, ref_file, line) = &links[0];
@@ -248,8 +268,12 @@ fn criterion_delete_for_file() {
     let file_a = dir.path().join("a.rs");
     let file_b = dir.path().join("b.rs");
 
-    cache.insert_criterion_link("LLR-0001", 1, &file_a, 10).unwrap();
-    cache.insert_criterion_link("LLR-0001", 2, &file_b, 20).unwrap();
+    cache
+        .insert_criterion_link("LLR-0001", 1, &file_a, 10)
+        .unwrap();
+    cache
+        .insert_criterion_link("LLR-0001", 2, &file_b, 20)
+        .unwrap();
 
     cache.delete_criterion_links_for_file(&file_a).unwrap();
     let links = cache.get_criterion_links("LLR-0001").unwrap();
@@ -264,8 +288,13 @@ fn criterion_delete_for_file() {
 fn audit_criteria_unlinked_status() {
     let (engine, _dir) = make_engine();
 
-    let mut req = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Req".to_string());
-    req.text = "## Acceptance criteria\n- [ ] First criterion\n- [ ] Second criterion\n".to_string();
+    let mut req = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Req".to_string(),
+    );
+    req.text =
+        "## Acceptance criteria\n- [ ] First criterion\n- [ ] Second criterion\n".to_string();
     req.status = RequirementStatus::Approved;
     engine.cache().upsert_requirement(&req).unwrap();
 
@@ -282,7 +311,11 @@ fn audit_criteria_unlinked_status() {
 fn audit_criteria_linked_after_scan() {
     let (engine, dir) = make_engine();
 
-    let mut req = Requirement::new("LLR-0099".to_string(), RequirementType::Llr, "Req".to_string());
+    let mut req = Requirement::new(
+        "LLR-0099".to_string(),
+        RequirementType::Llr,
+        "Req".to_string(),
+    );
     req.text = "## Acceptance criteria\n- [ ] Do the thing\n".to_string();
     req.status = RequirementStatus::Approved;
     engine.cache().upsert_requirement(&req).unwrap();
@@ -290,13 +323,20 @@ fn audit_criteria_linked_after_scan() {
     // Write a source file with the CRITERION tag
     let src = dir.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
-    write_tmp_file(&src, "thing.rs", "// CRITERION: LLR-0099 #1\nfn do_thing() { assert!(1==1); }\n");
+    write_tmp_file(
+        &src,
+        "thing.rs",
+        "// CRITERION: LLR-0099 #1\nfn do_thing() { assert!(1==1); }\n",
+    );
 
     engine.scan(Some(&src), true).unwrap();
 
     let report = engine.audit_criteria("LLR-0099").unwrap();
     assert_eq!(report.criteria.len(), 1);
-    assert!(report.criteria[0].linked, "criterion #1 should be linked after scan");
+    assert!(
+        report.criteria[0].linked,
+        "criterion #1 should be linked after scan"
+    );
 }
 
 // ── TST-0017: AuditBundle Export ──────────────────────────────────────────────
@@ -358,7 +398,10 @@ fn independence_without_git_feature_returns_ok() {
     let result = independence::check_independence(Path::new("."), &[], &[]).unwrap();
     assert!(result.violations.is_empty());
     #[cfg(not(feature = "git"))]
-    assert!(!result.warnings.is_empty(), "should warn that git feature is disabled");
+    assert!(
+        !result.warnings.is_empty(),
+        "should warn that git feature is disabled"
+    );
 }
 
 /// TC-02: Non-existent repo path returns Ok with a warning (no panic).
@@ -367,7 +410,8 @@ fn independence_without_git_feature_returns_ok() {
 #[test]
 fn independence_nonexistent_repo_returns_warning() {
     let r = make_code_ref("LLR-0001", "src/foo.rs", 1, 5);
-    let result = independence::check_independence(Path::new("/nonexistent/path"), &[r.clone()], &[r]);
+    let result =
+        independence::check_independence(Path::new("/nonexistent/path"), &[r.clone()], &[r]);
     assert!(result.is_ok());
 }
 

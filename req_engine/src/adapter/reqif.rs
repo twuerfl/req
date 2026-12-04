@@ -127,9 +127,7 @@ impl ReqIfAdapter {
 
                 let attributes = attributes_attr
                     .downcast::<PyDict>()
-                    .map_err(|e| {
-                        Error::Parse(format!("attribute_values is not a dict: {}", e))
-                    })?;
+                    .map_err(|e| Error::Parse(format!("attribute_values is not a dict: {}", e)))?;
 
                 let id = self
                     .extract_attribute(&attributes, &self.mapping.id_attribute)?

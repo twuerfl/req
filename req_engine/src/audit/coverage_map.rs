@@ -80,7 +80,10 @@ pub fn parse_llvm_cov_report(
             .collect();
         coverage_points.sort_by_key(|(l, _)| *l);
 
-        segment_coverage.entry(norm).or_default().extend(coverage_points);
+        segment_coverage
+            .entry(norm)
+            .or_default()
+            .extend(coverage_points);
     }
 
     // Secondary path: function-level region data (explicit-range semantics).
@@ -278,7 +281,12 @@ mod tests {
         f
     }
 
-    fn make_refs(req_id: &str, file: &str, line: usize, line_end: usize) -> HashMap<String, Vec<CodeRef>> {
+    fn make_refs(
+        req_id: &str,
+        file: &str,
+        line: usize,
+        line_end: usize,
+    ) -> HashMap<String, Vec<CodeRef>> {
         let mut m = HashMap::new();
         m.insert(
             req_id.to_string(),
@@ -362,7 +370,10 @@ mod tests {
         let f = write_json(json);
         let refs = make_refs("LLR-0001", "src/foo.rs", 1, 2);
         let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        assert!(!scores.is_empty(), "expected match after path normalisation");
+        assert!(
+            !scores.is_empty(),
+            "expected match after path normalisation"
+        );
     }
 
     #[test]
@@ -386,8 +397,14 @@ mod tests {
         // Attach a symbol so Track B activates.
         refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("scan_file".to_string());
         let scores = parse_llvm_cov_report(f.path(), &refs).unwrap();
-        let score = scores.iter().find(|s| s.req_id == "LLR-0001").expect("expected score");
-        assert!(score.lines_hit > 0, "symbol fallback should report covered; got {score:?}");
+        let score = scores
+            .iter()
+            .find(|s| s.req_id == "LLR-0001")
+            .expect("expected score");
+        assert!(
+            score.lines_hit > 0,
+            "symbol fallback should report covered; got {score:?}"
+        );
     }
 
     #[test]
@@ -410,7 +427,10 @@ mod tests {
         // No region data → no score entry (file not in region_coverage), OR
         // score entry with lines_hit == 0 if fallback finds count == 0.
         if let Some(score) = scores.iter().find(|s| s.req_id == "LLR-0001") {
-            assert_eq!(score.lines_hit, 0, "uncalled function should have 0 hits; got {score:?}");
+            assert_eq!(
+                score.lines_hit, 0,
+                "uncalled function should have 0 hits; got {score:?}"
+            );
         }
     }
 }

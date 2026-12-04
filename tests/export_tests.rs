@@ -9,7 +9,9 @@
 // VERIFIES: LLR-0014
 
 use req_engine::adapter::markdown::MarkdownAdapter;
-use req_engine::{Coverage, ReqEngine, Requirement, RequirementStatus, RequirementType, SCHEMA_VERSION};
+use req_engine::{
+    Coverage, ReqEngine, Requirement, RequirementStatus, RequirementType, SCHEMA_VERSION,
+};
 use req_lib::AiExport;
 use tempfile::TempDir;
 
@@ -103,7 +105,10 @@ fn export_markdown_contains_frontmatter() {
     let md = engine.export("markdown", None).unwrap();
 
     assert!(md.contains("---"), "expected YAML frontmatter delimiter");
-    assert!(md.contains("id: HLR-0001"), "expected id field in frontmatter");
+    assert!(
+        md.contains("id: HLR-0001"),
+        "expected id field in frontmatter"
+    );
 }
 
 /// TC-005 — Markdown export with --id contains exactly one id occurrence.
@@ -140,7 +145,11 @@ fn export_unknown_format_returns_err() {
 #[test]
 fn json_roundtrip_preserves_fields() {
     let (engine, dir) = make_engine();
-    let mut req = Requirement::new("HLR-RT-01".to_string(), RequirementType::Hlr, "Roundtrip".to_string());
+    let mut req = Requirement::new(
+        "HLR-RT-01".to_string(),
+        RequirementType::Hlr,
+        "Roundtrip".to_string(),
+    );
     req.text = "Body text.".to_string();
     req.status = RequirementStatus::Approved;
     engine.cache().upsert_requirement(&req).unwrap();
@@ -208,8 +217,14 @@ fn attributes_roundtrip_markdown() {
     let md = adapter.format_to_string(&req).unwrap();
     let parsed = adapter.parse_content(&md, None).unwrap();
 
-    assert_eq!(parsed.attributes.get("risk").map(String::as_str), Some("high"));
-    assert_eq!(parsed.attributes.get("source").map(String::as_str), Some("DOORS-42"));
+    assert_eq!(
+        parsed.attributes.get("risk").map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(
+        parsed.attributes.get("source").map(String::as_str),
+        Some("DOORS-42")
+    );
 }
 
 /// TC-002 — Attributes roundtrip through JSON serialisation.
@@ -219,7 +234,10 @@ fn attributes_roundtrip_json() {
     let req = make_req_with_attrs("LLR-ATTR-02", &[("priority", "P1")]);
     let json = serde_json::to_string(&req).unwrap();
     let parsed: Requirement = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed.attributes.get("priority").map(String::as_str), Some("P1"));
+    assert_eq!(
+        parsed.attributes.get("priority").map(String::as_str),
+        Some("P1")
+    );
 }
 
 /// TC-003 — Requirement without attributes section parses cleanly.
@@ -240,8 +258,14 @@ fn attributes_case_sensitive_keys() {
     let req = make_req_with_attrs("LLR-ATTR-03", &[("CamelCase", "v1"), ("snake_case", "v2")]);
     let md = adapter.format_to_string(&req).unwrap();
     let parsed = adapter.parse_content(&md, None).unwrap();
-    assert_eq!(parsed.attributes.get("CamelCase").map(String::as_str), Some("v1"));
-    assert_eq!(parsed.attributes.get("snake_case").map(String::as_str), Some("v2"));
+    assert_eq!(
+        parsed.attributes.get("CamelCase").map(String::as_str),
+        Some("v1")
+    );
+    assert_eq!(
+        parsed.attributes.get("snake_case").map(String::as_str),
+        Some("v2")
+    );
 }
 
 // ── TST-0025: Schema Versioning ───────────────────────────────────────────────

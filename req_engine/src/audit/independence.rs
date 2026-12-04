@@ -85,7 +85,10 @@ fn check_independence_git(
         }
     }
 
-    Ok(IndependenceResult { violations, warnings })
+    Ok(IndependenceResult {
+        violations,
+        warnings,
+    })
 }
 
 #[cfg(feature = "git")]
@@ -97,7 +100,10 @@ fn collect_identities(
 ) {
     for cr in refs {
         // Skip uncommitted files
-        let rel = match cr.file.strip_prefix(repo.workdir().unwrap_or(std::path::Path::new(""))) {
+        let rel = match cr
+            .file
+            .strip_prefix(repo.workdir().unwrap_or(std::path::Path::new("")))
+        {
             Ok(r) => r.to_path_buf(),
             Err(_) => cr.file.clone(),
         };
@@ -109,7 +115,8 @@ fn collect_identities(
                 warnings.push(IndependenceWarning {
                     req_id: cr.req_id.clone(),
                     file: cr.file.clone(),
-                    reason: "uncommitted changes; file excluded from independence check".to_string(),
+                    reason: "uncommitted changes; file excluded from independence check"
+                        .to_string(),
                 });
                 continue;
             }
@@ -137,11 +144,7 @@ fn collect_identities(
                     // Check for Req-Agent-Session trailer
                     let identity = extract_agent_session(commit.message().unwrap_or(""))
                         .unwrap_or_else(|| {
-                            commit
-                                .author()
-                                .email()
-                                .unwrap_or("unknown")
-                                .to_string()
+                            commit.author().email().unwrap_or("unknown").to_string()
                         });
                     entry.insert(identity);
                 }
@@ -169,8 +172,7 @@ mod tests {
 
     #[test]
     fn without_git_feature_returns_ok_with_warning() {
-        let result =
-            check_independence(Path::new("."), &[], &[]).unwrap();
+        let result = check_independence(Path::new("."), &[], &[]).unwrap();
         assert!(result.violations.is_empty());
         #[cfg(not(feature = "git"))]
         assert!(!result.warnings.is_empty());

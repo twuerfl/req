@@ -67,10 +67,8 @@ fn llvm_cov_real_output_parsed_correctly() {
     }
 
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let fixture_manifest = workspace_root
-        .join("tests/fixtures/coverage_fixture/Cargo.toml");
-    let fixture_src_lib = workspace_root
-        .join("tests/fixtures/coverage_fixture/src/lib.rs");
+    let fixture_manifest = workspace_root.join("tests/fixtures/coverage_fixture/Cargo.toml");
+    let fixture_src_lib = workspace_root.join("tests/fixtures/coverage_fixture/src/lib.rs");
 
     assert!(
         fixture_manifest.exists(),
@@ -97,13 +95,9 @@ fn llvm_cov_real_output_parsed_correctly() {
     clean_llvm_cov_env(&mut cov_cmd);
     let status = cov_cmd.status().expect("failed to spawn cargo llvm-cov");
 
+    assert!(status.success(), "cargo llvm-cov exited non-zero: {status}");
     assert!(
-        status.success(),
-        "cargo llvm-cov exited non-zero: {status}"
-    );
-    assert!(
-        output_path.exists()
-            && output_path.metadata().map(|m| m.len() > 0).unwrap_or(false),
+        output_path.exists() && output_path.metadata().map(|m| m.len() > 0).unwrap_or(false),
         "llvm-cov produced empty output at {}",
         output_path.display()
     );

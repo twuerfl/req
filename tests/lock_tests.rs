@@ -84,7 +84,10 @@ fn test_open_with_wait_succeeds_after_lock_released() {
 
     // open_with_wait(2) should retry and eventually succeed
     let result = ReqEngine::open_with_wait(base, 2);
-    assert!(result.is_ok(), "open_with_wait must succeed once lock is released");
+    assert!(
+        result.is_ok(),
+        "open_with_wait must succeed once lock is released"
+    );
 }
 
 /// TC-0037-06: open_with_wait times out when lock is never released

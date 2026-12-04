@@ -30,10 +30,7 @@ pub fn parse_mutants_report(
             .get("file")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        let line = record
-            .get("line")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
+        let line = record.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let outcome = record
             .get("outcome")
             .and_then(|v| v.as_str())
@@ -105,7 +102,12 @@ mod tests {
         f
     }
 
-    fn make_refs(req_id: &str, file: &str, line: usize, line_end: usize) -> HashMap<String, Vec<CodeRef>> {
+    fn make_refs(
+        req_id: &str,
+        file: &str,
+        line: usize,
+        line_end: usize,
+    ) -> HashMap<String, Vec<CodeRef>> {
         let mut m = HashMap::new();
         m.insert(
             req_id.to_string(),
@@ -130,7 +132,11 @@ mod tests {
         let f = write_json(json);
         let refs = make_refs("LLR-0001", "src/foo.rs", 8, 15);
         let report = parse_mutants_report(f.path(), &refs).unwrap();
-        let score = report.scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+        let score = report
+            .scores
+            .iter()
+            .find(|s| s.req_id == "LLR-0001")
+            .unwrap();
         assert_eq!(score.caught, 1);
         assert_eq!(score.missed, 1);
         assert_eq!(score.mutants_total, 2);
@@ -153,7 +159,11 @@ mod tests {
         let f = write_json(json);
         let refs = make_refs("LLR-0001", "src/foo.rs", 1, 10);
         let report = parse_mutants_report(f.path(), &refs).unwrap();
-        let score = report.scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+        let score = report
+            .scores
+            .iter()
+            .find(|s| s.req_id == "LLR-0001")
+            .unwrap();
         assert_eq!(score.mutants_total, 1);
         assert_eq!(score.caught, 0);
         assert_eq!(score.missed, 0);

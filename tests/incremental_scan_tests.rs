@@ -43,7 +43,10 @@ fn test_hash_stored_after_first_scan() {
     let result = engine.scan(Some(&base.join("src")), false).unwrap();
     assert!(result.files_scanned >= 1);
 
-    let hash = engine.cache().get_file_hash(&base.join("src").join("a.rs")).unwrap();
+    let hash = engine
+        .cache()
+        .get_file_hash(&base.join("src").join("a.rs"))
+        .unwrap();
     assert!(hash.is_some(), "hash must be stored after scan");
     assert!(!hash.unwrap().is_empty());
 }
@@ -60,12 +63,23 @@ fn test_unchanged_file_skipped_on_second_scan() {
     let src = base.join("src");
 
     let r1 = engine.scan(Some(&src), false).unwrap();
-    let h1 = engine.cache().get_file_hash(&base.join("src").join("b.rs")).unwrap().unwrap();
+    let h1 = engine
+        .cache()
+        .get_file_hash(&base.join("src").join("b.rs"))
+        .unwrap()
+        .unwrap();
 
     let r2 = engine.scan(Some(&src), false).unwrap();
-    let h2 = engine.cache().get_file_hash(&base.join("src").join("b.rs")).unwrap().unwrap();
+    let h2 = engine
+        .cache()
+        .get_file_hash(&base.join("src").join("b.rs"))
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(r1.refs_found, r2.refs_found, "ref count must be stable on second scan");
+    assert_eq!(
+        r1.refs_found, r2.refs_found,
+        "ref count must be stable on second scan"
+    );
     assert_eq!(h1, h2, "hash must be unchanged when file is unchanged");
 }
 
@@ -90,7 +104,10 @@ fn test_modified_file_reparsed_and_hash_updated() {
     let r2 = engine.scan(Some(&src), false).unwrap();
     let h2 = engine.cache().get_file_hash(&file).unwrap().unwrap();
 
-    assert!(r2.refs_found > r1.refs_found, "modified file must yield more refs");
+    assert!(
+        r2.refs_found > r1.refs_found,
+        "modified file must yield more refs"
+    );
     assert_ne!(h1, h2, "hash must change when file changes");
 }
 
@@ -110,7 +127,10 @@ fn test_clear_forces_full_rescan() {
     let result = engine.scan(Some(&src), true).unwrap();
     assert!(result.files_scanned >= 1, "clear scan must parse files");
 
-    let hash = engine.cache().get_file_hash(&base.join("src").join("d.rs")).unwrap();
+    let hash = engine
+        .cache()
+        .get_file_hash(&base.join("src").join("d.rs"))
+        .unwrap();
     assert!(hash.is_some(), "hash repopulated after clear scan");
 }
 

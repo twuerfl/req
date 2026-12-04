@@ -7,7 +7,7 @@
 
 use crate::{Error, Result};
 use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement, RequirementType};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
 /// Database schema version
@@ -49,8 +49,9 @@ impl Cache {
 
     /// Initialize the database schema
     fn initialize(&self) -> Result<()> {
-        self.conn.execute_batch(&format!(
-            r#"
+        self.conn
+            .execute_batch(&format!(
+                r#"
             CREATE TABLE IF NOT EXISTS requirements (
                 id TEXT PRIMARY KEY,
                 type TEXT NOT NULL,
@@ -125,11 +126,13 @@ impl Cache {
 
             INSERT OR IGNORE INTO schema_version (version) VALUES ({});
         "#,
-            SCHEMA_VERSION
-        )).map_err(map_lock_error)?;
+                SCHEMA_VERSION
+            ))
+            .map_err(map_lock_error)?;
 
-        self.conn.execute_batch(
-            r#"
+        self.conn
+            .execute_batch(
+                r#"
             CREATE INDEX IF NOT EXISTS idx_requirements_type ON requirements(type);
             CREATE INDEX IF NOT EXISTS idx_requirements_parent ON requirements(parent);
             CREATE INDEX IF NOT EXISTS idx_code_refs_req_id ON code_refs(req_id);
@@ -138,7 +141,8 @@ impl Cache {
             CREATE INDEX IF NOT EXISTS idx_links_target ON links(target);
             CREATE INDEX IF NOT EXISTS idx_criterion_links_req_id ON criterion_links(req_id);
         "#,
-        ).map_err(map_lock_error)?;
+            )
+            .map_err(map_lock_error)?;
 
         // Schema migration: add criterion_links table if upgrading from v1
         self.migrate()?;
@@ -150,16 +154,15 @@ impl Cache {
     fn migrate(&self) -> Result<()> {
         let current: i32 = self
             .conn
-            .query_row(
-                "SELECT version FROM schema_version LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| {
+                row.get(0)
+            })
             .unwrap_or(1);
 
         if current < 2 {
-            self.conn.execute_batch(
-                r#"
+            self.conn
+                .execute_batch(
+                    r#"
                 CREATE TABLE IF NOT EXISTS criterion_links (
                     req_id          TEXT    NOT NULL,
                     criterion_index INTEGER NOT NULL,
@@ -171,12 +174,14 @@ impl Cache {
                     ON criterion_links(req_id);
                 UPDATE schema_version SET version = 2;
             "#,
-            ).map_err(map_lock_error)?;
+                )
+                .map_err(map_lock_error)?;
         }
 
         if current < 3 {
-            self.conn.execute_batch(
-                r#"
+            self.conn
+                .execute_batch(
+                    r#"
                 ALTER TABLE requirements ADD COLUMN import_status TEXT;
                 CREATE TABLE IF NOT EXISTS import_sources (
                     req_id       TEXT PRIMARY KEY,
@@ -186,7 +191,8 @@ impl Cache {
                 );
                 UPDATE schema_version SET version = 3;
             "#,
-            ).map_err(map_lock_error)?;
+                )
+                .map_err(map_lock_error)?;
         }
 
         Ok(())
@@ -352,15 +358,12 @@ impl Cache {
             "DELETE FROM links WHERE source = ?1 OR target = ?1",
             params![id],
         )?;
-        self.conn.execute(
-            "DELETE FROM criterion_links WHERE req_id = ?1",
-            params![id],
-        )?;
+        self.conn
+            .execute("DELETE FROM criterion_links WHERE req_id = ?1", params![id])?;
         // import_sources table is added by LLR-0037 migration; ignore if absent
-        let _ = self.conn.execute(
-            "DELETE FROM import_sources WHERE req_id = ?1",
-            params![id],
-        );
+        let _ = self
+            .conn
+            .execute("DELETE FROM import_sources WHERE req_id = ?1", params![id]);
         self.delete_requirement(id)?;
         Ok(())
     }
@@ -598,9 +601,9 @@ impl Cache {
     /// Source files that contain `VERIFIES: <req_id>` are returned as
     /// synthetic `CodeRef`s with `line = 1` (exact line not stored in links).
     pub fn get_verifies_refs(&self, req_id: &str) -> Result<Vec<CodeRef>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT source FROM links WHERE target = ?1 AND type = 'verifies'",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT source FROM links WHERE target = ?1 AND type = 'verifies'")?;
         let refs = stmt
             .query_map(params![req_id], |row| {
                 let source: String = row.get(0)?;
@@ -619,9 +622,9 @@ impl Cache {
 
     /// Get all verifies links across all requirements.
     pub fn get_all_verifies_refs(&self) -> Result<Vec<CodeRef>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT source, target FROM links WHERE type = 'verifies'",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT source, target FROM links WHERE type = 'verifies'")?;
         let refs = stmt
             .query_map([], |row| {
                 let source: String = row.get(0)?;
@@ -859,7 +862,10 @@ pub struct ImportSource {
 fn map_lock_error(e: rusqlite::Error) -> crate::Error {
     if let rusqlite::Error::SqliteFailure(ref ffi_err, _) = e {
         use rusqlite::ffi::ErrorCode;
-        if matches!(ffi_err.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) {
+        if matches!(
+            ffi_err.code,
+            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+        ) {
             return crate::Error::DatabaseLocked;
         }
     }
@@ -888,5 +894,4 @@ mod tests {
         assert!(retrieved.is_some());
         assert_eq!(retrieved.unwrap().title, "Test");
     }
-
 }

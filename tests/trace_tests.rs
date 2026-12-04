@@ -6,22 +6,34 @@
 // VERIFIES: LLR-0020
 // VERIFIES: TST-0010
 
-use req_engine::{Requirement, RequirementType, CodeRef};
 use req_engine::cache::Cache;
 use req_engine::trace::TraceGraph;
+use req_engine::{CodeRef, Requirement, RequirementType};
 use std::path::PathBuf;
 
 fn populated_cache(dir: &std::path::Path) -> Cache {
     let cache = Cache::open(&dir.join("test.db"), 0).unwrap();
 
-    let hlr = Requirement::new("HLR-0001".to_string(), RequirementType::Hlr, "Root".to_string());
+    let hlr = Requirement::new(
+        "HLR-0001".to_string(),
+        RequirementType::Hlr,
+        "Root".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
 
-    let mut llr1 = Requirement::new("LLR-0001".to_string(), RequirementType::Llr, "Sub1".to_string());
+    let mut llr1 = Requirement::new(
+        "LLR-0001".to_string(),
+        RequirementType::Llr,
+        "Sub1".to_string(),
+    );
     llr1.parent = Some("HLR-0001".to_string());
     cache.upsert_requirement(&llr1).unwrap();
 
-    let mut llr2 = Requirement::new("LLR-0002".to_string(), RequirementType::Llr, "Sub2".to_string());
+    let mut llr2 = Requirement::new(
+        "LLR-0002".to_string(),
+        RequirementType::Llr,
+        "Sub2".to_string(),
+    );
     llr2.parent = Some("HLR-0001".to_string());
     cache.upsert_requirement(&llr2).unwrap();
 
@@ -87,8 +99,18 @@ fn test_impact_analysis_direct() {
     let graph = TraceGraph::from_cache(&cache).unwrap();
 
     let impact = graph.impact_analysis("HLR-0001");
-    assert!(impact.affected_requirements.iter().any(|id| id == "LLR-0001"));
-    assert!(impact.affected_requirements.iter().any(|id| id == "LLR-0002"));
+    assert!(
+        impact
+            .affected_requirements
+            .iter()
+            .any(|id| id == "LLR-0001")
+    );
+    assert!(
+        impact
+            .affected_requirements
+            .iter()
+            .any(|id| id == "LLR-0002")
+    );
 }
 
 /// TC-001 (gap detection): HLR without LLR is reported as a gap.
@@ -98,7 +120,11 @@ fn test_gap_hlr_without_llr() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::open(&dir.path().join("test.db"), 0).unwrap();
 
-    let hlr = Requirement::new("HLR-GAP".to_string(), RequirementType::Hlr, "Unimplemented".to_string());
+    let hlr = Requirement::new(
+        "HLR-GAP".to_string(),
+        RequirementType::Hlr,
+        "Unimplemented".to_string(),
+    );
     cache.upsert_requirement(&hlr).unwrap();
 
     let graph = TraceGraph::from_cache(&cache).unwrap();
@@ -114,7 +140,11 @@ fn test_gap_llr_without_code() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::open(&dir.path().join("test.db"), 0).unwrap();
 
-    let llr = Requirement::new("LLR-GAP".to_string(), RequirementType::Llr, "No code".to_string());
+    let llr = Requirement::new(
+        "LLR-GAP".to_string(),
+        RequirementType::Llr,
+        "No code".to_string(),
+    );
     cache.upsert_requirement(&llr).unwrap();
 
     let graph = TraceGraph::from_cache(&cache).unwrap();
@@ -160,11 +190,19 @@ fn test_trace_tree_hlr_output() {
     let cache = populated_cache(dir.path());
     let graph = TraceGraph::from_cache(&cache).unwrap();
 
-    let output = graph.trace_tree("HLR-0001", 0).expect("trace_tree should return Some for known ID");
+    let output = graph
+        .trace_tree("HLR-0001", 0)
+        .expect("trace_tree should return Some for known ID");
 
-    assert!(output.contains("HLR-0001"), "output should include the requirement ID");
+    assert!(
+        output.contains("HLR-0001"),
+        "output should include the requirement ID"
+    );
     assert!(output.contains("Root"), "output should include the title");
-    assert!(output.contains("LLR-0001") || output.contains("children"), "output should mention children");
+    assert!(
+        output.contains("LLR-0001") || output.contains("children"),
+        "output should mention children"
+    );
 }
 
 /// TC-002 (trace_tree): trace_tree for LLR includes parent and code refs.
@@ -176,11 +214,19 @@ fn test_trace_tree_llr_output() {
     let cache = populated_cache(dir.path());
     let graph = TraceGraph::from_cache(&cache).unwrap();
 
-    let output = graph.trace_tree("LLR-0001", 0).expect("trace_tree should return Some for LLR-0001");
+    let output = graph
+        .trace_tree("LLR-0001", 0)
+        .expect("trace_tree should return Some for LLR-0001");
 
     assert!(output.contains("LLR-0001"));
-    assert!(output.contains("HLR-0001"), "output should reference the parent");
-    assert!(output.contains("src/impl.rs"), "output should show the code ref file");
+    assert!(
+        output.contains("HLR-0001"),
+        "output should reference the parent"
+    );
+    assert!(
+        output.contains("src/impl.rs"),
+        "output should show the code ref file"
+    );
 }
 
 /// TC-003 (trace_tree): trace_tree returns None for unknown IDs.
@@ -193,7 +239,10 @@ fn test_trace_tree_unknown_id_returns_none() {
     let graph = TraceGraph::from_cache(&cache).unwrap();
 
     let result = graph.trace_tree("HLR-UNKNOWN", 0);
-    assert!(result.is_none(), "trace_tree should return None for unknown requirement ID");
+    assert!(
+        result.is_none(),
+        "trace_tree should return None for unknown requirement ID"
+    );
 }
 
 /// TC-004 (trace_tree): trace_tree with depth > 0 applies indentation.

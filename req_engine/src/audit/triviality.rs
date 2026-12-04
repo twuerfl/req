@@ -172,9 +172,8 @@ fn count_substantive_lines(span: &[&str]) -> usize {
 }
 
 fn span_has_assertion(span: &[&str]) -> bool {
-    span.iter().any(|l| {
-        l.contains("assert!") || l.contains("assert_eq!") || l.contains("assert_ne!")
-    })
+    span.iter()
+        .any(|l| l.contains("assert!") || l.contains("assert_eq!") || l.contains("assert_ne!"))
 }
 
 fn span_has_function_call(span: &[&str]) -> bool {
@@ -239,7 +238,11 @@ fn is_stub_body(body: &[&str]) -> bool {
         "unreachable!()",
     ];
     substantive.iter().all(|line| {
-        let t = line.trim().trim_start_matches('{').trim_end_matches('}').trim();
+        let t = line
+            .trim()
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+            .trim();
         stub_patterns.iter().any(|p| t.contains(p)) || t == "{" || t == "}" || t.is_empty()
     })
 }
@@ -256,13 +259,15 @@ fn detect_single_literal_return(body: &[&str]) -> Option<String> {
         .trim_end_matches('}')
         .trim();
     let literals = ["true", "false", "0", "1", "\"\"", "None", "vec![]"];
-    if literals.iter().any(|lit| t == *lit || t == &format!("{lit};")) {
+    if literals
+        .iter()
+        .any(|lit| t == *lit || t == &format!("{lit};"))
+    {
         Some(t.to_string())
     } else {
         None
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -286,7 +291,11 @@ mod tests {
                 .any(|f| f.pattern == TrivialityPattern::TautologicalAssertion),
             "expected TautologicalAssertion, got: {findings:?}"
         );
-        assert!(findings.iter().any(|f| f.severity == FindingSeverity::Error));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.severity == FindingSeverity::Error)
+        );
     }
 
     #[test]
@@ -315,10 +324,16 @@ mod tests {
         let f = write_temp("// REQ: LLR-0001\nfn foo() -> Result<()> {\n    Ok(())\n}\n");
         let findings = analyse_code_ref(f.path(), 1, Some(4), "LLR-0001").unwrap();
         assert!(
-            findings.iter().any(|f| f.pattern == TrivialityPattern::StubBody),
+            findings
+                .iter()
+                .any(|f| f.pattern == TrivialityPattern::StubBody),
             "expected StubBody"
         );
-        assert!(findings.iter().any(|f| f.severity == FindingSeverity::Warning));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.severity == FindingSeverity::Warning)
+        );
     }
 
     #[test]
@@ -332,9 +347,7 @@ mod tests {
 
     #[test]
     fn allow_dead_code_downgrades_stub_to_info() {
-        let f = write_temp(
-            "#[allow(dead_code)]\n// REQ: LLR-0001\nfn foo() {\n    Ok(())\n}\n",
-        );
+        let f = write_temp("#[allow(dead_code)]\n// REQ: LLR-0001\nfn foo() {\n    Ok(())\n}\n");
         let findings = analyse_code_ref(f.path(), 2, Some(5), "LLR-0001").unwrap();
         let stub = findings
             .iter()
