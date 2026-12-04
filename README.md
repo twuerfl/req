@@ -41,7 +41,7 @@ cargo build --release
 ```
 
 Optional features: `--features git` (author independence audit) and
-`--features reqif` (ReqIF import/export; requires Python with `pip install reqif`).
+`--features reqif` (ReqIF import/export; requires Python with `pip install "reqif==0.1.1"`).
 If PyO3 picks the wrong interpreter, set `PYO3_PYTHON` to the path of your
 `python` executable, e.g. on Windows (PowerShell):
 

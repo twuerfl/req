@@ -38,7 +38,7 @@
 | Crate | Feature | Purpose |
 |-------|---------|---------|
 | `git2` | `git` | Git integration |
-| `pyo3` | `reqif` | ReqIF import/export (requires Python + `pip install reqif`) |
+| `pyo3` | `reqif` | ReqIF import/export (requires Python + `pip install "reqif==0.1.1"`) |
 
 ## Build Commands
 

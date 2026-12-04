@@ -236,3 +236,123 @@ fn reqif_roundtrip_preserves_ids_and_titles() {
         }
     }
 }
+
+#[cfg(feature = "reqif")]
+fn reqif_requirement(
+    id: &str,
+    req_type: RequirementType,
+    title: &str,
+    text: &str,
+    status: RequirementStatus,
+) -> req_lib::Requirement {
+    let mut req = req_lib::Requirement::new(id.to_string(), req_type, title.to_string());
+    req.text = text.to_string();
+    req.status = status;
+    req
+}
+
+/// TC-005 — Fixture import maps every attribute (id, title, text, status, type, UUID).
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn import_fixture_maps_all_fields() {
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("sample.reqif");
+    let reqs = ReqIfAdapter::new().read(&fixture).unwrap();
+    assert_eq!(reqs.len(), 2);
+
+    let hlr = reqs.iter().find(|r| r.id == "HLR-FIXTURE-01").unwrap();
+    assert_eq!(hlr.req_type, RequirementType::Hlr);
+    assert_eq!(hlr.title, "Fixture High-Level Requirement");
+    assert_eq!(hlr.text, "A high-level requirement for testing.");
+    assert_eq!(hlr.status, RequirementStatus::Approved);
+    assert_eq!(hlr.aliases, vec!["_obj_hlr1".to_string()]);
+
+    let llr = reqs.iter().find(|r| r.id == "LLR-FIXTURE-01").unwrap();
+    assert_eq!(llr.req_type, RequirementType::Llr);
+    assert_eq!(llr.status, RequirementStatus::Draft);
+    assert_eq!(llr.aliases, vec!["_obj_llr1".to_string()]);
+}
+
+/// TC-006 — Roundtrip preserves text verbatim (newlines, tabs, XML specials,
+/// non-ASCII), status and type, for both .reqif and .reqifz.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_roundtrip_preserves_content_status_and_type() {
+    let original = vec![
+        reqif_requirement(
+            "HLR-0001",
+            RequirementType::Hlr,
+            "Quotes \" & <angle> brackets",
+            "## Description\n\nLine one\r\n\tindented & <b>not html</b>\nÜmlaut ✓  ",
+            RequirementStatus::Approved,
+        ),
+        reqif_requirement(
+            "LLR-0001",
+            RequirementType::Llr,
+            "Low level",
+            "",
+            RequirementStatus::Deprecated,
+        ),
+        reqif_requirement(
+            "TST-0001",
+            RequirementType::Tst,
+            "Test",
+            "x",
+            RequirementStatus::Rejected,
+        ),
+    ];
+
+    let dir = tempfile::TempDir::new().unwrap();
+    for name in ["out.reqif", "out.reqifz"] {
+        let path = dir.path().join(name);
+        let adapter = ReqIfAdapter::new();
+        adapter.write(&original, &path).unwrap();
+        let imported = adapter.read(&path).unwrap();
+        assert_eq!(imported.len(), original.len(), "{name}: count");
+        for (orig, back) in original.iter().zip(&imported) {
+            assert_eq!(back.id, orig.id, "{name}: id");
+            assert_eq!(back.title, orig.title, "{name}: title of {}", orig.id);
+            assert_eq!(back.text, orig.text, "{name}: text of {}", orig.id);
+            assert_eq!(back.status, orig.status, "{name}: status of {}", orig.id);
+            assert_eq!(back.req_type, orig.req_type, "{name}: type of {}", orig.id);
+        }
+    }
+}
+
+/// TC-007 — Re-exporting an imported requirement keeps its ReqIF identifier,
+/// and identical input produces byte-identical output.
+// VERIFIES: TST-0034
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_reexport_preserves_identifier_and_is_deterministic() {
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("sample.reqif");
+    let adapter = ReqIfAdapter::new();
+    let reqs = adapter.read(&fixture).unwrap();
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let first = dir.path().join("a.reqif");
+    let second = dir.path().join("b.reqif");
+    adapter.write(&reqs, &first).unwrap();
+    adapter.write(&reqs, &second).unwrap();
+
+    let xml = std::fs::read_to_string(&first).unwrap();
+    assert!(
+        xml.contains(r#"IDENTIFIER="_obj_hlr1""#),
+        "UUID lost:\n{xml}"
+    );
+    assert!(
+        xml.contains(r#"IDENTIFIER="_obj_llr1""#),
+        "UUID lost:\n{xml}"
+    );
+    assert_eq!(xml, std::fs::read_to_string(&second).unwrap());
+
+    let again = adapter.read(&first).unwrap();
+    assert_eq!(again[0].aliases, vec!["_obj_hlr1".to_string()]);
+}
