@@ -32,8 +32,13 @@ pub struct ReqIfMapping {
     pub title_attribute: Option<String>,
     /// Attribute name for status
     pub status_attribute: Option<String>,
-    /// Attribute name for parent reference
+    /// Attribute name for parent reference (several parents are written
+    /// comma-separated)
     pub parent_attribute: Option<String>,
+    /// LONG-NAME of the SPEC-RELATION-TYPE used for parent links
+    /// (source = child, target = parent); `null` disables relations.
+    #[serde(default = "default_parent_relation")]
+    pub parent_relation: Option<String>,
     /// Mapping from ReqIF status values to internal status
     #[serde(default)]
     pub status_mapping: HashMap<String, String>,
@@ -43,6 +48,10 @@ pub struct ReqIfMapping {
     pub llr_type: Option<String>,
     /// Type name for Test requirements
     pub tst_type: Option<String>,
+}
+
+fn default_parent_relation() -> Option<String> {
+    Some("Parent".to_string())
 }
 
 impl Default for ReqIfMapping {
@@ -59,6 +68,7 @@ impl Default for ReqIfMapping {
             title_attribute: Some("ReqIF.Name".to_string()),
             status_attribute: Some("ReqIF.Status".to_string()),
             parent_attribute: None,
+            parent_relation: default_parent_relation(),
             status_mapping,
             hlr_type: Some("HLR".to_string()),
             llr_type: Some("LLR".to_string()),
@@ -76,6 +86,8 @@ struct ReqIfItem {
     type_name: String,
     /// Attribute values keyed by attribute definition LONG-NAME
     attributes: std::collections::BTreeMap<String, String>,
+    /// IDENTIFIERs of parent SPEC-OBJECTs (from parent SPEC-RELATIONs)
+    parents: Vec<String>,
 }
 
 /// Python bridge to the `reqif` package (see `reqif_bridge.py`).
@@ -180,9 +192,26 @@ impl ReqIfAdapter {
     /// Convert plain ReqIF spec objects into requirements using the mapping.
     #[cfg(feature = "reqif")]
     // REQ: LLR-0009
+    // REQ: LLR-0040
     fn items_to_requirements(&self, items: Vec<ReqIfItem>) -> Vec<Requirement> {
+        // Parent relations reference SPEC-OBJECT identifiers; resolve them to
+        // requirement IDs once all objects are known.
+        let ids_by_identifier: HashMap<&str, String> = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let id = item
+                    .attributes
+                    .get(&self.mapping.id_attribute)
+                    .filter(|v| !v.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| format!("REQ-{}", i + 1));
+                (item.identifier.as_str(), id)
+            })
+            .collect();
+
         let mut requirements = Vec::with_capacity(items.len());
-        for item in items {
+        for item in &items {
             let attr = |name: &Option<String>| {
                 name.as_ref()
                     .and_then(|n| item.attributes.get(n))
@@ -190,12 +219,7 @@ impl ReqIfAdapter {
                     .cloned()
             };
 
-            let id = item
-                .attributes
-                .get(&self.mapping.id_attribute)
-                .filter(|v| !v.is_empty())
-                .cloned()
-                .unwrap_or_else(|| format!("REQ-{}", requirements.len() + 1));
+            let id = ids_by_identifier[item.identifier.as_str()].clone();
             let title = attr(&self.mapping.title_attribute).unwrap_or_else(|| id.clone());
             let status = attr(&self.mapping.status_attribute)
                 .map(|s| self.map_status(&s))
@@ -208,9 +232,22 @@ impl ReqIfAdapter {
                 .cloned()
                 .unwrap_or_default();
             req.status = status;
-            req.parent = attr(&self.mapping.parent_attribute);
+            let mut parents: Vec<String> = attr(&self.mapping.parent_attribute)
+                .map(|v| {
+                    v.split(',')
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            parents.extend(
+                item.parents
+                    .iter()
+                    .filter_map(|ident| ids_by_identifier.get(ident.as_str()).cloned()),
+            );
+            req.set_parents(parents);
             // Preserve the external ReqIF identifier for round-trips.
-            req.aliases.push(item.identifier);
+            req.aliases.push(item.identifier.clone());
             requirements.push(req);
         }
         requirements
@@ -219,7 +256,23 @@ impl ReqIfAdapter {
     /// Convert requirements into plain ReqIF spec objects using the mapping.
     #[cfg(feature = "reqif")]
     // REQ: LLR-0009
+    // REQ: LLR-0040
     fn requirements_to_items(&self, requirements: &[Requirement]) -> Vec<ReqIfItem> {
+        // Reuse an imported ReqIF identifier when present so that re-exports
+        // update the same objects in the source tool.
+        let identifiers: HashMap<&str, String> = requirements
+            .iter()
+            .map(|req| {
+                let identifier = req
+                    .aliases
+                    .iter()
+                    .find(|a| is_xml_id(a))
+                    .cloned()
+                    .unwrap_or_else(|| format!("_req_{}", sanitize_xml_id(&req.id)));
+                (req.id.as_str(), identifier)
+            })
+            .collect();
+
         requirements
             .iter()
             .map(|req| {
@@ -232,23 +285,27 @@ impl ReqIfAdapter {
                 if let Some(a) = &self.mapping.status_attribute {
                     attributes.insert(a.clone(), req.status.as_str().to_string());
                 }
-                if let (Some(a), Some(parent)) = (&self.mapping.parent_attribute, &req.parent) {
-                    attributes.insert(a.clone(), parent.clone());
+                if let Some(a) = &self.mapping.parent_attribute
+                    && !req.parents().is_empty()
+                {
+                    attributes.insert(a.clone(), req.parents().join(", "));
                 }
 
-                // Reuse an imported ReqIF identifier when present so that
-                // re-exports update the same objects in the source tool.
-                let identifier = req
-                    .aliases
-                    .iter()
-                    .find(|a| is_xml_id(a))
-                    .cloned()
-                    .unwrap_or_else(|| format!("_req_{}", sanitize_xml_id(&req.id)));
+                // One SPEC-RELATION per parent that is part of the export.
+                let parents = if self.mapping.parent_relation.is_some() {
+                    req.parents()
+                        .into_iter()
+                        .filter_map(|p| identifiers.get(p).cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
 
                 ReqIfItem {
-                    identifier,
+                    identifier: identifiers[req.id.as_str()].clone(),
                     type_name: self.type_name(req.req_type),
                     attributes,
+                    parents,
                 }
             })
             .collect()
@@ -282,7 +339,9 @@ impl ReqIfAdapter {
 
         let path_str = path.to_string_lossy().to_string();
         let items = Python::with_gil(|py| -> PyResult<Vec<ReqIfItem>> {
-            let raw = load_bridge(py)?.getattr("read")?.call1((path_str,))?;
+            let raw = load_bridge(py)?
+                .getattr("read")?
+                .call1((path_str, self.mapping.parent_relation.clone()))?;
             let mut items = Vec::new();
             for obj in raw.try_iter()? {
                 let obj = obj?;
@@ -290,6 +349,7 @@ impl ReqIfAdapter {
                     identifier: obj.get_item("identifier")?.extract()?,
                     type_name: obj.get_item("type_name")?.extract()?,
                     attributes: obj.get_item("attributes")?.extract()?,
+                    parents: obj.get_item("parents")?.extract()?,
                 });
             }
             Ok(items)
@@ -317,6 +377,7 @@ impl ReqIfAdapter {
                     dict.set_item("identifier", &item.identifier)?;
                     dict.set_item("type_name", &item.type_name)?;
                     dict.set_item("attributes", &item.attributes)?;
+                    dict.set_item("parents", &item.parents)?;
                     Ok(dict)
                 })
                 .collect::<PyResult<Vec<_>>>()?;
@@ -325,6 +386,7 @@ impl ReqIfAdapter {
                 py_items,
                 "Requirements",
                 timestamp,
+                self.mapping.parent_relation.clone(),
             ))?;
             Ok(())
         })

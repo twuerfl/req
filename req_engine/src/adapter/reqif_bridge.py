@@ -2,7 +2,11 @@
 
 Exchanges only plain Python data with Rust:
 
-    item = {"identifier": str, "type_name": str, "attributes": {long_name: str}}
+    item = {"identifier": str, "type_name": str, "attributes": {long_name: str},
+            "parents": [identifier of a parent SPEC-OBJECT, ...]}
+
+Parent links are exchanged as SPEC-RELATIONs (source = child, target = parent)
+whose SPEC-RELATION-TYPE has the LONG-NAME given as `relation_name`.
 
 All mapping to requirement fields (ID, title, status, type) happens on the
 Rust side (req_engine::adapter::reqif). Tested against reqif == 0.1.1.
@@ -22,6 +26,8 @@ from reqif.models.reqif_spec_object_type import (
     ReqIFSpecObjectType,
     SpecAttributeDefinition,
 )
+from reqif.models.reqif_spec_relation import ReqIFSpecRelation
+from reqif.models.reqif_spec_relation_type import ReqIFSpecRelationType
 from reqif.models.reqif_specification import ReqIFSpecification
 from reqif.models.reqif_specification_type import ReqIFSpecificationType
 from reqif.models.reqif_types import SpecObjectAttributeType
@@ -34,7 +40,7 @@ from reqif.unparser import ReqIFUnparser
 # ── import ────────────────────────────────────────────────────────────────────
 
 
-def _bundle_items(bundle):
+def _bundle_items(bundle, relation_name):
     content = bundle.core_content.req_if_content if bundle.core_content else None
     if content is None:
         return []
@@ -72,20 +78,31 @@ def _bundle_items(bundle):
                 "identifier": obj.identifier,
                 "type_name": type_names.get(obj.spec_object_type, obj.spec_object_type),
                 "attributes": attributes,
+                "parents": [],
             }
         )
+
+    if relation_name:
+        by_id = {item["identifier"]: item for item in items}
+        wanted = relation_name.casefold()
+        for relation in content.spec_relations or []:
+            name = type_names.get(relation.relation_type_ref, relation.relation_type_ref)
+            child = by_id.get(relation.source)
+            if child is not None and (name or "").casefold() == wanted:
+                if relation.target not in child["parents"]:
+                    child["parents"].append(relation.target)
     return items
 
 
-def read(path):
+def read(path, relation_name=None):
     """Return the spec objects of a .reqif or .reqifz file as plain dicts."""
     if os.path.splitext(path)[1].lower() == ".reqifz":
         zbundle = ReqIFZParser.parse(path)
         items = []
         for name in sorted(zbundle.reqif_bundles):
-            items.extend(_bundle_items(zbundle.reqif_bundles[name]))
+            items.extend(_bundle_items(zbundle.reqif_bundles[name], relation_name))
         return items
-    return _bundle_items(ReqIFParser.parse(path))
+    return _bundle_items(ReqIFParser.parse(path), relation_name)
 
 
 # ── export ────────────────────────────────────────────────────────────────────
@@ -134,7 +151,7 @@ class _IdRegistry:
         return candidate
 
 
-def _build_bundle(items, title, timestamp):
+def _build_bundle(items, title, timestamp, relation_name=None):
     ids = _IdRegistry(
         [item["identifier"] for item in items]
         + ["_req_dt_string", "_req_spec_type", "_req_specification", "_req_header"]
@@ -189,6 +206,27 @@ def _build_bundle(items, title, timestamp):
     )
     spec_types.append(specification_type)
 
+    spec_relations = []
+    pairs = [(item["identifier"], p) for item in items for p in item.get("parents", [])]
+    if relation_name and pairs:
+        relation_type = ReqIFSpecRelationType(
+            identifier=ids.claim("_req_rel_parent"),
+            last_change=timestamp,
+            long_name=relation_name,
+            is_self_closed=True,
+        )
+        spec_types.append(relation_type)
+        for child, parent in pairs:
+            spec_relations.append(
+                ReqIFSpecRelation(
+                    identifier=ids.claim(f"_req_rel_{_xml_id(child)}_{_xml_id(parent)}"),
+                    relation_type_ref=relation_type.identifier,
+                    source=child,
+                    target=parent,
+                    last_change=timestamp,
+                )
+            )
+
     spec_objects = []
     hierarchy = []
     for item in items:
@@ -241,7 +279,7 @@ def _build_bundle(items, title, timestamp):
                 data_types=[datatype],
                 spec_types=spec_types,
                 spec_objects=spec_objects,
-                spec_relations=[],
+                spec_relations=spec_relations,
                 specifications=[specification],
                 spec_relation_groups=[],
             )
@@ -252,9 +290,10 @@ def _build_bundle(items, title, timestamp):
     )
 
 
-def write(path, items, title, timestamp):
+def write(path, items, title, timestamp, relation_name=None):
     """Write plain-dict items to a .reqif (or zipped .reqifz) file."""
-    xml = _restore_ws(ReqIFUnparser.unparse(_build_bundle(items, title, timestamp)))
+    bundle = _build_bundle(items, title, timestamp, relation_name)
+    xml = _restore_ws(ReqIFUnparser.unparse(bundle))
     if os.path.splitext(path)[1].lower() == ".reqifz":
         inner = os.path.splitext(os.path.basename(path))[0] + ".reqif"
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:

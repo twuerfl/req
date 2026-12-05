@@ -149,8 +149,13 @@ pub struct Requirement {
     /// Current status
     #[serde(default)]
     pub status: RequirementStatus,
-    /// Parent requirement ID (for LLR referencing HLR)
+    /// Parent requirement ID (for LLR referencing HLR); the first parent
+    /// when a requirement has several (see [`Requirement::parents`]).
     pub parent: Option<String>,
+    /// Further parents beyond `parent` (LLR-0040). Serialised only when
+    /// non-empty, so single-parent output is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_parents: Vec<String>,
     /// External UUIDs (for ReqIF round-trip)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
@@ -180,12 +185,37 @@ impl Requirement {
             text: String::new(),
             status: RequirementStatus::Draft,
             parent: None,
+            additional_parents: Vec::new(),
             aliases: Vec::new(),
             attributes: HashMap::new(),
             source_file: None,
             created: Utc::now(),
             modified: Utc::now(),
         }
+    }
+
+    /// All parents in order: `parent` first, then `additional_parents`.
+    // REQ: LLR-0040
+    pub fn parents(&self) -> Vec<&str> {
+        self.parent
+            .iter()
+            .chain(self.additional_parents.iter())
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Replace all parents; duplicates are dropped, order is kept.
+    // REQ: LLR-0040
+    pub fn set_parents(&mut self, parents: Vec<String>) {
+        let mut unique: Vec<String> = Vec::new();
+        for p in parents {
+            if !unique.contains(&p) {
+                unique.push(p);
+            }
+        }
+        let mut iter = unique.into_iter();
+        self.parent = iter.next();
+        self.additional_parents = iter.collect();
     }
 
     /// Parse requirement ID and extract type and number
