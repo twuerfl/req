@@ -56,7 +56,9 @@ impl ReqEngine {
         }
 
         let config = Config::load(&Config::config_path(base))?;
-        let cache = Cache::open(&config.cache_path(base), busy_timeout_ms)?;
+        let kinds = config.kind_set()?;
+        let mut cache = Cache::open(&config.cache_path(base), busy_timeout_ms)?;
+        cache.set_kinds(kinds);
 
         Ok(Self {
             base: base.to_path_buf(),
@@ -68,6 +70,16 @@ impl ReqEngine {
     /// Initialize a new project in `base`, then open it.
     pub fn init(base: &Path, name: Option<&str>) -> Result<()> {
         config::init_project(base, name)
+    }
+
+    /// The requirement kinds active in this project.
+    pub fn kinds(&self) -> &req_lib::KindSet {
+        self.cache.kinds()
+    }
+
+    /// Markdown adapter that understands this project's kinds.
+    fn markdown(&self) -> MarkdownAdapter {
+        MarkdownAdapter::with_kinds(self.kinds().clone())
     }
 
     /// Expose the cache for commands that need direct access.
@@ -95,6 +107,12 @@ impl ReqEngine {
         parent: Option<&str>,
         status: RequirementStatus,
     ) -> Result<Requirement> {
+        if !self.kinds().contains(req_type) {
+            return Err(Error::InvalidRequirementType(format!(
+                "{} is not a kind of this project",
+                req_type.id_prefix()
+            )));
+        }
         self.load_requirements_from_disk()?;
         let existing_ids = self.cache.get_all_ids()?;
         let id = Requirement::generate_id(req_type, &existing_ids);
@@ -132,7 +150,7 @@ impl ReqEngine {
     /// Write requirement files below the configured `requirements_dir`.
     // REQ: LLR-0008
     pub fn write_requirement_files(&self, requirements: &[Requirement]) -> Result<()> {
-        MarkdownAdapter::new()
+        self.markdown()
             .write_to_requirements_dir(requirements, &self.config.requirements_path(&self.base))
     }
 
@@ -230,7 +248,7 @@ impl ReqEngine {
                 .collect()
         };
 
-        let scanner = CodeScanner::new();
+        let scanner = CodeScanner::with_kinds(self.kinds());
         let mut total_refs = 0usize;
         let mut total_files = 0usize;
         let mut undefined_refs: Vec<String> = Vec::new();
@@ -323,7 +341,7 @@ impl ReqEngine {
         if !req_dir.is_dir() {
             return Ok(());
         }
-        let on_disk = MarkdownAdapter::new().read(&req_dir)?;
+        let on_disk = self.markdown().read(&req_dir)?;
         let loaded: std::collections::HashSet<&str> =
             on_disk.iter().map(|r| r.id.as_str()).collect();
         for req in &on_disk {
@@ -735,7 +753,7 @@ impl ReqEngine {
                     graph.requirements.values().cloned().collect()
                 };
                 requirements.sort_by(|a, b| a.id.cmp(&b.id));
-                let adapter = MarkdownAdapter::new();
+                let adapter = self.markdown();
                 let parts: Vec<String> = requirements
                     .iter()
                     .map(|r| adapter.format_to_string(r))
@@ -755,8 +773,8 @@ impl ReqEngine {
         provenance: Option<&str>,
     ) -> Result<Vec<Requirement>> {
         let requirements = match format {
-            "json" => JsonAdapter::new().read(input)?,
-            "markdown" | "md" => MarkdownAdapter::new().read(input)?,
+            "json" => JsonAdapter::with_kinds(self.kinds().clone()).read(input)?,
+            "markdown" | "md" => self.markdown().read(input)?,
             _ => return Err(Error::Config(format!("Unknown import format: {}", format))),
         };
 
@@ -831,7 +849,7 @@ impl ReqEngine {
             )));
         }
 
-        let adapter = MarkdownAdapter::new();
+        let adapter = self.markdown();
         let requirements = adapter.read(&req_dir)?;
 
         let mut migrated = Vec::new();

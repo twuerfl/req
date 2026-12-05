@@ -6,7 +6,7 @@
 //! - File hashes (for incremental scanning)
 
 use crate::{Error, Result};
-use req_lib::{CodeRef, Coverage, KindRole, Link, LinkType, Requirement, RequirementType};
+use req_lib::{CodeRef, Coverage, KindDef, KindSet, Link, LinkType, Requirement, RequirementType};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +17,8 @@ const SCHEMA_VERSION: i32 = 3;
 pub struct Cache {
     conn: Connection,
     path: PathBuf,
+    /// Kinds used to interpret the stored `type` column (LLR-0039).
+    kinds: KindSet,
 }
 
 impl Cache {
@@ -41,10 +43,21 @@ impl Cache {
         let cache = Self {
             conn,
             path: path.to_path_buf(),
+            kinds: KindSet::builtin(),
         };
 
         cache.initialize()?;
         Ok(cache)
+    }
+
+    /// Use the project's kind set (default: the built-in kinds).
+    pub fn set_kinds(&mut self, kinds: KindSet) {
+        self.kinds = kinds;
+    }
+
+    /// The kind set used to interpret stored requirements.
+    pub fn kinds(&self) -> &KindSet {
+        &self.kinds
     }
 
     /// Initialize the database schema
@@ -436,7 +449,7 @@ impl Cache {
 
         Ok(Requirement {
             id: id.clone(),
-            req_type: RequirementType::from_str(&type_str).unwrap_or(RequirementType::Llr),
+            req_type: self.kinds.parse(&type_str).unwrap_or(RequirementType::Llr),
             title: row.get(2)?,
             text: row.get(3)?,
             status: req_lib::RequirementStatus::from_str(&status_str)
@@ -720,12 +733,14 @@ impl Cache {
 
     /// Sum an integer query over every kind with `role`. The query's single
     /// parameter `?1` is bound to the value selected by `param`.
-    fn sum_over_kinds(&self, role: KindRole, param: KindParam, sql: &str) -> Result<usize> {
+    fn sum_over_kinds(
+        &self,
+        include: impl Fn(&KindDef) -> bool,
+        param: KindParam,
+        sql: &str,
+    ) -> Result<usize> {
         let mut total = 0usize;
-        for kind in RequirementType::builtin()
-            .iter()
-            .filter(|k| k.role() == role)
-        {
+        for kind in self.kinds.kinds().iter().filter(|k| include(k.def())) {
             let value = match param {
                 KindParam::Slug => kind.as_str().to_string(),
                 KindParam::IdPattern => format!("{}-%", kind.id_prefix()),
@@ -738,6 +753,7 @@ impl Cache {
 
     /// Get implementation-level requirements (LLRs) without test coverage
     // REQ: LLR-0038
+    // REQ: LLR-0039
     pub fn get_llrs_without_tests(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             r#"
@@ -749,10 +765,7 @@ impl Cache {
         )?;
 
         let mut llrs: Vec<String> = Vec::new();
-        for kind in RequirementType::builtin()
-            .iter()
-            .filter(|k| k.role() == KindRole::Implementation)
-        {
+        for kind in self.kinds.kinds().iter().filter(|k| k.def().expects_code()) {
             for id in stmt.query_map(params![kind.as_str()], |row| row.get(0))? {
                 llrs.push(id?);
             }
@@ -764,15 +777,21 @@ impl Cache {
 
     /// Calculate coverage statistics
     // REQ: LLR-0038
+    // REQ: LLR-0039
     pub fn calculate_coverage(&self) -> Result<Coverage> {
         const COUNT_OF_KIND: &str = "SELECT COUNT(*) FROM requirements WHERE type = ?1";
         use KindParam::{IdPattern, Slug};
 
-        let hlr_total = self.sum_over_kinds(KindRole::TopLevel, Slug, COUNT_OF_KIND)?;
-        let llr_total = self.sum_over_kinds(KindRole::Implementation, Slug, COUNT_OF_KIND)?;
+        // "hlr_*" counts every kind expected to be refined, "llr_*" every
+        // kind expected to be implemented (field names kept for JSON output).
+        let refined = KindDef::expects_children;
+        let implemented = KindDef::expects_code;
+
+        let hlr_total = self.sum_over_kinds(refined, Slug, COUNT_OF_KIND)?;
+        let llr_total = self.sum_over_kinds(implemented, Slug, COUNT_OF_KIND)?;
 
         let hlr_with_llr = self.sum_over_kinds(
-            KindRole::TopLevel,
+            refined,
             Slug,
             r#"
             SELECT COUNT(DISTINCT r.id) FROM requirements r
@@ -782,7 +801,7 @@ impl Cache {
         )?;
 
         let llr_implemented = self.sum_over_kinds(
-            KindRole::Implementation,
+            implemented,
             IdPattern,
             r#"
             SELECT COUNT(DISTINCT req_id) FROM code_refs
@@ -792,7 +811,7 @@ impl Cache {
 
         let llr_tested = self
             .sum_over_kinds(
-                KindRole::Implementation,
+                implemented,
                 IdPattern,
                 r#"
             SELECT COUNT(DISTINCT target) FROM links

@@ -19,7 +19,7 @@
 
 use crate::adapter::RequirementAdapter;
 use crate::{Error, Result};
-use req_lib::{Requirement, RequirementStatus, RequirementType};
+use req_lib::{KindSet, Requirement, RequirementStatus};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -44,12 +44,20 @@ struct Frontmatter {
 }
 
 /// Markdown adapter for reading/writing requirements
-pub struct MarkdownAdapter;
+pub struct MarkdownAdapter {
+    /// Kinds accepted in the frontmatter `type:` field.
+    kinds: KindSet,
+}
 
 impl MarkdownAdapter {
-    /// Create a new MarkdownAdapter
+    /// Create a new MarkdownAdapter for the built-in kinds
     pub fn new() -> Self {
-        Self
+        Self::with_kinds(KindSet::builtin())
+    }
+
+    /// Create a MarkdownAdapter that accepts the given project kinds
+    pub fn with_kinds(kinds: KindSet) -> Self {
+        Self { kinds }
     }
 
     /// Parse a single markdown file into a requirement
@@ -77,7 +85,9 @@ impl MarkdownAdapter {
     ) -> Result<Requirement> {
         let (frontmatter, body) = self.extract_frontmatter(content)?;
 
-        let req_type = RequirementType::from_str(&frontmatter.req_type)
+        let req_type = self
+            .kinds
+            .parse(&frontmatter.req_type)
             .ok_or_else(|| Error::InvalidRequirementType(frontmatter.req_type.clone()))?;
 
         let status =

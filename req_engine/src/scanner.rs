@@ -8,7 +8,7 @@
 
 use crate::{Error, Result};
 use regex::Regex;
-use req_lib::{CodeRef, RequirementType};
+use req_lib::{CodeRef, KindSet, RequirementType};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -65,8 +65,14 @@ fn id_pattern(kinds: &[RequirementType]) -> String {
 }
 
 impl CodeScanner {
-    /// Create a new scanner with compiled regexes
+    /// Create a new scanner for the built-in kinds
     pub fn new() -> Self {
+        Self::with_kinds(&KindSet::builtin())
+    }
+
+    /// Create a scanner that recognises the IDs of the given project kinds
+    // REQ: LLR-0039
+    pub fn with_kinds(kinds: &KindSet) -> Self {
         Self {
             req_regex: Regex::new(r"REQ:\s*([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)")
                 .expect("Invalid REQ regex"),
@@ -74,8 +80,7 @@ impl CodeScanner {
                 .expect("Invalid VERIFIES regex"),
             criterion_regex: Regex::new(r"CRITERION:\s*([A-Z]+-\d+)\s*#(\d+)")
                 .expect("Invalid CRITERION regex"),
-            id_regex: Regex::new(&id_pattern(RequirementType::builtin()))
-                .expect("Invalid ID regex"),
+            id_regex: Regex::new(&id_pattern(kinds.kinds())).expect("Invalid ID regex"),
             begin_req_regex: Regex::new(r"BEGIN-REQ:\s*([A-Z]+-\d+)")
                 .expect("Invalid BEGIN-REQ regex"),
             end_req_regex: Regex::new(r"END-REQ:\s*([A-Z]+-\d+)").expect("Invalid END-REQ regex"),

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use req_engine::ai_import::ImportOptions;
 use req_engine::config;
-use req_engine::{Error, ReqEngine, RequirementStatus, RequirementType};
+use req_engine::{Error, ReqEngine, RequirementStatus};
 
 use crate::output;
 
@@ -359,7 +359,9 @@ impl Cli {
     ) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
 
-        let req_type = RequirementType::from_str(req_type_str)
+        let req_type = engine
+            .kinds()
+            .parse(req_type_str)
             .ok_or_else(|| Error::InvalidRequirementType(req_type_str.to_string()))?;
 
         let status = RequirementStatus::from_str(status)
@@ -369,8 +371,13 @@ impl Cli {
 
         println!("{} {} created", "✓".green(), req.id);
 
-        if req_type.role() == req_engine::KindRole::Implementation && parent.is_none() {
-            println!("{} Consider adding --parent <HLR-xxxx>", "Note:".yellow());
+        let parents = req_type.def().parents;
+        if req_type.def().requires_parent() && parent.is_none() {
+            println!(
+                "{} Consider adding --parent <{}-xxxx>",
+                "Note:".yellow(),
+                parents.join("|")
+            );
         }
 
         Ok(())
@@ -463,18 +470,35 @@ impl Cli {
             return Ok(());
         }
 
+        // Built-in kinds keep their historical labels; project-defined kinds
+        // get role-based ones (LLR-0039).
+        let builtin = engine.kinds().is_builtin();
+        let (refined_heading, refined_label, implemented_heading) = if builtin {
+            (
+                "High-Level Requirements:",
+                "With LLR:  ",
+                "Low-Level Requirements:",
+            )
+        } else {
+            (
+                "Requirements to refine:",
+                "Refined:   ",
+                "Requirements to implement:",
+            )
+        };
+
         println!("Coverage Report");
         println!("═══════════════");
         println!();
-        println!("High-Level Requirements:");
+        println!("{refined_heading}");
         println!("  Total:      {}", coverage.hlr_total);
         println!(
-            "  With LLR:   {} ({:.1}%)",
+            "  {refined_label} {} ({:.1}%)",
             coverage.hlr_with_llr,
             coverage.hlr_coverage_percent()
         );
         println!();
-        println!("Low-Level Requirements:");
+        println!("{implemented_heading}");
         println!("  Total:       {}", coverage.llr_total);
         println!(
             "  Implemented: {} ({:.1}%)",
@@ -499,8 +523,19 @@ impl Cli {
         println!("═════════════════");
         println!();
 
+        let builtin = engine.kinds().is_builtin();
+        let label = |builtin_text: &'static str, generic_text: &'static str| {
+            if builtin { builtin_text } else { generic_text }
+        };
+
         if !gaps.hlr_without_llr.is_empty() {
-            println!("HLR without LLR children:");
+            println!(
+                "{}",
+                label(
+                    "HLR without LLR children:",
+                    "Requirements without children:"
+                )
+            );
             for id in &gaps.hlr_without_llr {
                 println!("  - {}", id);
             }
@@ -508,7 +543,10 @@ impl Cli {
         }
 
         if !gaps.llr_without_parent.is_empty() {
-            println!("LLR without parent HLR:");
+            println!(
+                "{}",
+                label("LLR without parent HLR:", "Requirements without parent:")
+            );
             for id in &gaps.llr_without_parent {
                 println!("  - {}", id);
             }
@@ -516,15 +554,35 @@ impl Cli {
         }
 
         if !gaps.llr_missing_parent.is_empty() {
-            println!("LLR with missing parent:");
+            println!(
+                "{}",
+                label(
+                    "LLR with missing parent:",
+                    "Requirements with missing parent:"
+                )
+            );
             for id in &gaps.llr_missing_parent {
                 println!("  - {}", id);
             }
             println!();
         }
 
+        if !gaps.parent_kind_mismatch.is_empty() {
+            println!("Requirements with a parent of a non-permitted kind:");
+            for id in &gaps.parent_kind_mismatch {
+                println!("  - {}", id);
+            }
+            println!();
+        }
+
         if !gaps.llr_without_code.is_empty() {
-            println!("LLR without code implementation:");
+            println!(
+                "{}",
+                label(
+                    "LLR without code implementation:",
+                    "Requirements without code implementation:"
+                )
+            );
             for id in &gaps.llr_without_code {
                 println!("  - {}", id);
             }
@@ -540,7 +598,14 @@ impl Cli {
         }
 
         if !llrs_without_tests.is_empty() {
-            println!("LLR without test coverage ({}):", llrs_without_tests.len());
+            println!(
+                "{} ({}):",
+                label(
+                    "LLR without test coverage",
+                    "Requirements without test coverage"
+                ),
+                llrs_without_tests.len()
+            );
             for id in &llrs_without_tests {
                 println!("  - {}", id);
             }
@@ -702,7 +767,7 @@ impl Cli {
             ReqIfMapping::default()
         };
 
-        let adapter = ReqIfAdapter::with_mapping(reqif_mapping);
+        let adapter = ReqIfAdapter::with_mapping(reqif_mapping).with_kinds(engine.kinds().clone());
         let mut requirements = adapter.read(input)?;
 
         if let Some(p) = provenance {
@@ -759,7 +824,7 @@ impl Cli {
         // Sorted and with aliases, so re-exports reuse the original ReqIF
         // identifiers and produce stable output.
         let requirements = engine.list_requirements(None)?;
-        let adapter = ReqIfAdapter::with_mapping(reqif_mapping);
+        let adapter = ReqIfAdapter::with_mapping(reqif_mapping).with_kinds(engine.kinds().clone());
         adapter.write(&requirements, output)?;
 
         println!(
@@ -789,7 +854,9 @@ impl Cli {
 
         let filter = filter_type
             .map(|t| {
-                RequirementType::from_str(t)
+                engine
+                    .kinds()
+                    .parse(t)
                     .ok_or_else(|| Error::InvalidRequirementType(t.to_string()))
             })
             .transpose()?;
@@ -952,7 +1019,7 @@ impl Cli {
                     println!("{}", serde_json::to_string_pretty(&scores)?);
                     return Ok(());
                 }
-                output::print_coverage_scores(&scores);
+                output::print_coverage_scores(&scores, engine.kinds());
             }
 
             AuditCommands::ExportContext {

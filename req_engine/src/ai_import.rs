@@ -8,7 +8,7 @@
 
 use crate::Result;
 use crate::cache::Cache;
-use req_lib::{KindRole, Requirement, RequirementStatus, RequirementType};
+use req_lib::{Requirement, RequirementStatus};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -100,7 +100,7 @@ pub fn import_suggestions(
         .or(suggestions.source.as_deref());
 
     for suggestion in suggestions.suggestions {
-        let req_type = match RequirementType::from_str(&suggestion.req_type) {
+        let req_type = match cache.kinds().parse(&suggestion.req_type) {
             Some(t) => t,
             None => {
                 result.errors.push(format!(
@@ -113,7 +113,7 @@ pub fn import_suggestions(
 
         let id = match &suggestion.id {
             Some(provided_id) => {
-                if !is_valid_id_format(provided_id) {
+                if !is_valid_id_format(cache.kinds(), provided_id) {
                     result
                         .errors
                         .push(format!("Invalid ID format: '{}'", provided_id));
@@ -133,7 +133,7 @@ pub fn import_suggestions(
             }
         };
 
-        if req_type.role() == KindRole::Implementation {
+        if req_type.def().requires_parent() {
             match &suggestion.parent {
                 Some(parent_id) => {
                     if !cache.requirement_exists(parent_id)? {
@@ -185,10 +185,10 @@ pub fn import_suggestions(
 }
 
 // REQ: LLR-0038
-fn is_valid_id_format(id: &str) -> bool {
+fn is_valid_id_format(kinds: &req_lib::KindSet, id: &str) -> bool {
     let parts: Vec<&str> = id.split('-').collect();
     if parts.len() != 2 {
         return false;
     }
-    RequirementType::from_prefix(parts[0]).is_some() && parts[1].chars().all(|c| c.is_ascii_digit())
+    kinds.from_prefix(parts[0]).is_some() && parts[1].chars().all(|c| c.is_ascii_digit())
 }

@@ -6,7 +6,7 @@
 use crate::error::engine_err;
 use req_engine::ai_import::ImportOptions;
 use req_engine::provenance;
-use req_engine::{ReqEngine, RequirementStatus, RequirementType};
+use req_engine::{ReqEngine, RequirementStatus};
 use rmcp::model::{CallToolResult, Content, ErrorData};
 use rmcp::{
     RoleServer, ServerHandler,
@@ -290,8 +290,10 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<ListInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let type_filter = input.r#type.as_deref().and_then(RequirementType::from_str);
-        let mut reqs = self.with_engine(|e| e.list_requirements(type_filter))?;
+        let mut reqs = self.with_engine(|e| {
+            let type_filter = input.r#type.as_deref().and_then(|t| e.kinds().parse(t));
+            e.list_requirements(type_filter)
+        })?;
         if let Some(status_str) = &input.status {
             let s = status_str.to_lowercase();
             reqs.retain(|r| r.status.as_str() == s);
@@ -337,7 +339,8 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<CreateRequirementInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let req_type = RequirementType::from_str(&input.r#type).ok_or_else(|| {
+        let kinds = self.with_engine(|e| Ok(e.kinds().clone()))?;
+        let req_type = kinds.parse(&input.r#type).ok_or_else(|| {
             ErrorData::invalid_params(format!("unknown requirement type: {}", input.r#type), None)
         })?;
         let status = RequirementStatus::from_str(&input.status).ok_or_else(|| {
@@ -639,7 +642,8 @@ impl ReqServer {
             _ if uri.starts_with("req://requirements/") => {
                 let rest = &uri["req://requirements/".len()..];
                 let parts: Vec<&str> = rest.splitn(2, '/').collect();
-                let type_filter = RequirementType::from_str(parts[0]).ok_or_else(|| {
+                let kinds = self.with_engine(|e| Ok(e.kinds().clone()))?;
+                let type_filter = kinds.parse(parts[0]).ok_or_else(|| {
                     ErrorData::invalid_params(
                         format!("unknown requirement type: {}", parts[0]),
                         None,

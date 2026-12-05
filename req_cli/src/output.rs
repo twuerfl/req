@@ -4,8 +4,8 @@ use colored::Colorize;
 use req_engine::FindingSeverity;
 use req_engine::ai_import::ImportResult;
 use req_engine::{
-    CriteriaReport, IndependenceResult, KindRole, LineCoverageScore, MutationReport,
-    RequirementStatus, RequirementType, ScanResult, TrivialityReport,
+    CriteriaReport, IndependenceResult, KindRole, KindSet, LineCoverageScore, MutationReport,
+    RequirementStatus, ScanResult, TrivialityReport,
 };
 
 /// Print the result of a scan operation
@@ -195,7 +195,7 @@ pub fn print_mutation_report(report: &MutationReport) {
 }
 
 /// Print line coverage scores.
-pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
+pub fn print_coverage_scores(scores: &[LineCoverageScore], kinds: &KindSet) {
     if scores.is_empty() {
         println!("Line Coverage");
         println!("═════════════");
@@ -253,7 +253,7 @@ pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
     let role_of = |s: &&LineCoverageScore| {
         s.req_id
             .split_once('-')
-            .and_then(|(prefix, _)| RequirementType::from_prefix(prefix))
+            .and_then(|(prefix, _)| kinds.from_prefix(prefix))
             .map(|k| k.role())
     };
     let llr: Vec<_> = unique

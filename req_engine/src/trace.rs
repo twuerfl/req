@@ -5,7 +5,7 @@
 
 use crate::Result;
 use crate::cache::Cache;
-use req_lib::{CodeRef, Coverage, KindRole, Link, LinkType, Requirement};
+use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -97,32 +97,35 @@ impl TraceGraph {
     }
 
     /// Calculate coverage statistics from the graph
+    ///
+    /// The `hlr_*` figures cover every kind expected to be refined (top-level
+    /// and intermediate), the `llr_*` figures every kind expected to be
+    /// implemented in code.
     // REQ: LLR-0038
+    // REQ: LLR-0039
     pub fn calculate_coverage(&self) -> Coverage {
         let mut coverage = Coverage::default();
 
         for (id, req) in &self.requirements {
-            match req.req_type.role() {
-                KindRole::TopLevel => {
-                    coverage.hlr_total += 1;
-                    if self.children.contains_key(id) {
-                        coverage.hlr_with_llr += 1;
-                    }
+            let def = req.req_type.def();
+            if def.expects_children() {
+                coverage.hlr_total += 1;
+                if self.children.contains_key(id) {
+                    coverage.hlr_with_llr += 1;
                 }
-                KindRole::Implementation => {
-                    coverage.llr_total += 1;
-                    if self.code_refs.contains_key(id) {
-                        coverage.llr_implemented += 1;
-                    }
+            }
+            if def.expects_code() {
+                coverage.llr_total += 1;
+                if self.code_refs.contains_key(id) {
+                    coverage.llr_implemented += 1;
                 }
-                KindRole::Verification => {}
             }
         }
 
         for link in &self.links {
             if link.link_type == LinkType::Verifies
                 && let Some(target_req) = self.requirements.get(&link.target)
-                && target_req.req_type.role() == KindRole::Implementation
+                && target_req.req_type.def().expects_code()
             {
                 coverage.llr_tested += 1;
             }
@@ -132,31 +135,40 @@ impl TraceGraph {
     }
 
     /// Find all traceability gaps
+    ///
+    /// The `hlr_*` / `llr_*` field names are kept for JSON compatibility; they
+    /// apply to every kind with the corresponding expectation.
     // REQ: LLR-0034
     // REQ: LLR-0038
+    // REQ: LLR-0039
     pub fn find_gaps(&self) -> TraceGaps {
         let mut gaps = TraceGaps::default();
 
         for (id, req) in &self.requirements {
-            match req.req_type.role() {
-                KindRole::TopLevel => {
-                    if !self.children.contains_key(id) {
-                        gaps.hlr_without_llr.push(id.clone());
-                    }
+            let def = req.req_type.def();
+            if def.expects_children() && !self.children.contains_key(id) {
+                gaps.hlr_without_llr.push(id.clone());
+            }
+            // Built-in kinds check parents only where they always did (LLR);
+            // configured kinds always have their parent checked.
+            if def.requires_parent() || def.enforce_parent_kind {
+                match &req.parent {
+                    None if def.requires_parent() => gaps.llr_without_parent.push(id.clone()),
+                    None => {}
+                    Some(parent) => match self.requirements.get(parent) {
+                        None => gaps.llr_missing_parent.push(id.clone()),
+                        Some(p) => {
+                            if def.enforce_parent_kind
+                                && !def.parents.contains(&p.req_type.id_prefix())
+                            {
+                                gaps.parent_kind_mismatch.push(id.clone());
+                            }
+                        }
+                    },
                 }
-                KindRole::Implementation => {
-                    if req.parent.is_none() {
-                        gaps.llr_without_parent.push(id.clone());
-                    } else if let Some(parent) = &req.parent
-                        && !self.requirements.contains_key(parent)
-                    {
-                        gaps.llr_missing_parent.push(id.clone());
-                    }
-                    if !self.code_refs.contains_key(id) {
-                        gaps.llr_without_code.push(id.clone());
-                    }
-                }
-                KindRole::Verification => {}
+            }
+            if def.expects_code() && !self.code_refs.contains_key(id) {
+                gaps.llr_without_code.push(id.clone());
             }
         }
 
@@ -180,6 +192,7 @@ impl TraceGraph {
         gaps.llr_without_parent.sort();
         gaps.llr_missing_parent.sort();
         gaps.llr_without_code.sort();
+        gaps.parent_kind_mismatch.sort();
         gaps.undefined_ids.sort();
         gaps.code_refs_undefined.sort();
 
@@ -238,21 +251,35 @@ impl TraceGraph {
     /// staleness flags populated from the database by the engine layer).
     // REQ: LLR-0034
     // REQ: LLR-0037
+    // REQ: LLR-0039
     pub fn validate_with_gaps(&self, gaps: TraceGaps) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
+        // Kind prefix of a requirement for messages; IDs in the structural
+        // gap lists always exist in the graph.
+        let kind_of = |id: &str| self.requirements.get(id).map(|r| r.req_type.def());
+        let prefix = |id: &str| kind_of(id).map(|d| d.prefix).unwrap_or("Requirement");
 
         for id in &gaps.hlr_without_llr {
+            let children = kind_of(id)
+                .map(|d| d.children.join("/"))
+                .unwrap_or_default();
+            let message = if children.is_empty() {
+                format!("{} '{}' has no children", prefix(id), id)
+            } else {
+                format!("{} '{}' has no {} children", prefix(id), id, children)
+            };
             issues.push(ValidationIssue {
                 severity: Severity::Warning,
-                message: format!("HLR '{}' has no LLR children", id),
+                message,
                 requirement_id: Some(id.clone()),
             });
         }
 
         for id in &gaps.llr_without_parent {
+            let parents = kind_of(id).map(|d| d.parents.join("/")).unwrap_or_default();
             issues.push(ValidationIssue {
                 severity: Severity::Error,
-                message: format!("LLR '{}' has no parent HLR", id),
+                message: format!("{} '{}' has no parent {}", prefix(id), id, parents),
                 requirement_id: Some(id.clone()),
             });
         }
@@ -260,7 +287,41 @@ impl TraceGraph {
         for id in &gaps.llr_missing_parent {
             issues.push(ValidationIssue {
                 severity: Severity::Error,
-                message: format!("LLR '{}' references non-existent parent", id),
+                message: format!("{} '{}' references non-existent parent", prefix(id), id),
+                requirement_id: Some(id.clone()),
+            });
+        }
+
+        for id in &gaps.parent_kind_mismatch {
+            let req = &self.requirements[id];
+            let parent = req.parent.as_deref().unwrap_or_default();
+            let parent_prefix = self
+                .requirements
+                .get(parent)
+                .map(|p| p.req_type.id_prefix())
+                .unwrap_or("?");
+            let allowed = req.req_type.def().parents;
+            let message = if allowed.is_empty() {
+                format!(
+                    "{} '{}' must not have a parent, but has {} '{}'",
+                    prefix(id),
+                    id,
+                    parent_prefix,
+                    parent
+                )
+            } else {
+                format!(
+                    "{} '{}' has parent {} '{}'; allowed parent kinds: {}",
+                    prefix(id),
+                    id,
+                    parent_prefix,
+                    parent,
+                    allowed.join(", ")
+                )
+            };
+            issues.push(ValidationIssue {
+                severity: Severity::Error,
+                message,
                 requirement_id: Some(id.clone()),
             });
         }
@@ -268,7 +329,7 @@ impl TraceGraph {
         for id in &gaps.llr_without_code {
             issues.push(ValidationIssue {
                 severity: Severity::Warning,
-                message: format!("LLR '{}' is not implemented in code", id),
+                message: format!("{} '{}' is not implemented in code", prefix(id), id),
                 requirement_id: Some(id.clone()),
             });
         }
@@ -391,6 +452,10 @@ pub struct TraceGaps {
     pub llr_without_parent: Vec<String>,
     pub llr_missing_parent: Vec<String>,
     pub llr_without_code: Vec<String>,
+    /// Requirements whose parent has a kind not permitted by the kind's
+    /// configured `parents` (only for project-defined kinds, LLR-0039).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parent_kind_mismatch: Vec<String>,
     pub undefined_ids: Vec<String>,
     pub code_refs_undefined: Vec<String>,
     /// Requirements whose import source file has changed since import
@@ -408,6 +473,7 @@ impl TraceGaps {
             && self.llr_without_parent.is_empty()
             && self.llr_missing_parent.is_empty()
             && self.llr_without_code.is_empty()
+            && self.parent_kind_mismatch.is_empty()
             && self.undefined_ids.is_empty()
             && self.code_refs_undefined.is_empty()
             && self.import_stale.is_empty()

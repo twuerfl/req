@@ -15,9 +15,7 @@
 
 use crate::adapter::RequirementAdapter;
 use crate::{Error, Result};
-#[cfg(feature = "reqif")]
-use req_lib::KindRole;
-use req_lib::{Requirement, RequirementStatus, RequirementType};
+use req_lib::{KindSet, Requirement, RequirementStatus, RequirementType};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -152,21 +150,31 @@ fn export_timestamp(requirements: &[Requirement]) -> chrono::DateTime<chrono::Ut
 /// ReqIF adapter for importing and exporting requirements
 pub struct ReqIfAdapter {
     mapping: ReqIfMapping,
+    /// Kinds of the target project (default: the built-in kinds).
+    kinds: KindSet,
 }
 
 impl ReqIfAdapter {
     /// Create with default mapping
     // REQ: LLR-0009
     pub fn new() -> Self {
-        Self {
-            mapping: ReqIfMapping::default(),
-        }
+        Self::with_mapping(ReqIfMapping::default())
     }
 
     /// Create with custom mapping
     // REQ: LLR-0009
     pub fn with_mapping(mapping: ReqIfMapping) -> Self {
-        Self { mapping }
+        Self {
+            mapping,
+            kinds: KindSet::builtin(),
+        }
+    }
+
+    /// Use the target project's kinds (default: the built-in kinds).
+    // REQ: LLR-0039
+    pub fn with_kinds(mut self, kinds: KindSet) -> Self {
+        self.kinds = kinds;
+        self
     }
 
     /// Convert plain ReqIF spec objects into requirements using the mapping.
@@ -251,10 +259,16 @@ impl ReqIfAdapter {
     // REQ: LLR-0009
     // REQ: LLR-0038
     fn type_name(&self, req_type: RequirementType) -> String {
-        let configured = match req_type.role() {
-            KindRole::TopLevel => &self.mapping.hlr_type,
-            KindRole::Implementation => &self.mapping.llr_type,
-            KindRole::Verification => &self.mapping.tst_type,
+        // The mapping file has one field per built-in kind; project-defined
+        // kinds are exported under their ID prefix.
+        let configured = if req_type == RequirementType::Hlr {
+            &self.mapping.hlr_type
+        } else if req_type == RequirementType::Llr {
+            &self.mapping.llr_type
+        } else if req_type == RequirementType::Tst {
+            &self.mapping.tst_type
+        } else {
+            &None
         };
         configured
             .clone()
@@ -330,8 +344,37 @@ impl ReqIfAdapter {
 
     /// Map a ReqIF spec-type string to an internal `RequirementType`.
     // REQ: LLR-0009
+    ///
+    /// A spec type equal to a project kind's prefix or name maps to that kind.
+    /// Otherwise the built-in heuristics apply; a result outside the project's
+    /// kinds falls back to the project's first implementation kind.
+    // REQ: LLR-0039
     pub fn map_type(&self, spec_type: &str) -> RequirementType {
-        let upper = spec_type.to_uppercase();
+        let upper = spec_type.trim().to_uppercase();
+        if let Some(kind) = self
+            .kinds
+            .kinds()
+            .iter()
+            .copied()
+            .find(|k| k.id_prefix() == upper || k.name().to_uppercase() == upper)
+        {
+            return kind;
+        }
+        let guess = self.map_builtin_type(&upper);
+        if self.kinds.contains(guess) {
+            return guess;
+        }
+        self.kinds
+            .kinds()
+            .iter()
+            .copied()
+            .find(|k| k.def().expects_code())
+            .or_else(|| self.kinds.kinds().first().copied())
+            .unwrap_or(guess)
+    }
+
+    /// Heuristic mapping onto the built-in kinds (mapping file + keywords).
+    fn map_builtin_type(&self, upper: &str) -> RequirementType {
         if let Some(t) = &self.mapping.hlr_type
             && upper.contains(&t.to_uppercase())
         {
