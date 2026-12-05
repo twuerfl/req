@@ -75,6 +75,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          # full history so `req check --diff` can read the base branch
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -84,5 +87,12 @@ jobs:
         run: |
           export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
           req scan --clear
-          req check
+          req check --fail-on suspect
           req coverage
+      - name: req check --diff (requirement changes in this PR)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
+          req check --diff "origin/$BASE_REF"

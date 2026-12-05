@@ -264,6 +264,21 @@ shows up as a small, explicit Git diff. Links recorded before this feature are
 listed as *unconfirmed* by `req gaps`; `req confirm --all` records the current
 state for all of them.
 
+## Reviewing Requirement Changes in CI
+
+`req check --diff <git-ref>` compares the requirement files with a Git
+reference (read-only, local `git`) and lists status transitions, added and
+removed requirements, content changes to approved requirements, and the source
+files changed in the same change set. `--fail-on` turns rules into a failing
+exit code without `--strict`:
+
+```bash
+req check --fail-on suspect                     # block while parent links are suspect
+req check --diff origin/main \
+          --fail-on approval-with-code          # approvals must not ship with code
+req -f json check --diff origin/main            # machine-readable for CI
+```
+
 ---
 
 ## Adapter Support

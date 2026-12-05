@@ -3,7 +3,7 @@
 //! This module is a thin dispatch layer: parse args → call ReqEngine → format output.
 //! No business logic lives here.
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 use std::path::PathBuf;
 
@@ -35,6 +35,15 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Commands,
+}
+
+/// Rules that `req check --fail-on` can enforce (LLR-0042).
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailOn {
+    /// Any parent link is suspect
+    Suspect,
+    /// With --diff: requirements are approved and source files change together
+    ApprovalWithCode,
 }
 
 #[derive(Subcommand, Debug)]
@@ -81,7 +90,14 @@ pub enum Commands {
     Impact { id: String },
 
     /// Validate all traceability links
-    Check,
+    Check {
+        /// Compare requirement files with this Git reference (e.g. origin/main)
+        #[arg(long, value_name = "GIT_REF")]
+        diff: Option<String>,
+        /// Exit non-zero when one of these rules is violated
+        #[arg(long, value_enum, value_delimiter = ',', value_name = "RULE")]
+        fail_on: Vec<FailOn>,
+    },
 
     /// Export requirements
     Export {
@@ -289,7 +305,7 @@ impl Cli {
             Commands::Coverage => self.cmd_coverage(&base),
             Commands::Gaps => self.cmd_gaps(&base),
             Commands::Impact { id } => self.cmd_impact(&base, id),
-            Commands::Check => self.cmd_check(&base),
+            Commands::Check { diff, fail_on } => self.cmd_check(&base, diff.as_deref(), fail_on),
             Commands::Export { format, output, id } => {
                 self.cmd_export(&base, format, output.as_deref(), id.as_deref())
             }
@@ -737,14 +753,19 @@ impl Cli {
         Ok(())
     }
 
-    fn cmd_check(&self, base: &std::path::Path) -> anyhow::Result<()> {
+    // REQ: LLR-0042
+    fn cmd_check(
+        &self,
+        base: &std::path::Path,
+        diff_ref: Option<&str>,
+        fail_on: &[FailOn],
+    ) -> anyhow::Result<()> {
+        if fail_on.contains(&FailOn::ApprovalWithCode) && diff_ref.is_none() {
+            anyhow::bail!("--fail-on approval-with-code requires --diff <GIT_REF>");
+        }
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
         let issues = engine.validate()?;
-
-        if issues.is_empty() {
-            println!("{}", "✓ All checks passed".green());
-            return Ok(());
-        }
+        let diff = diff_ref.map(|r| engine.diff_against(r)).transpose()?;
 
         use req_engine::trace::Severity;
 
@@ -757,23 +778,61 @@ impl Cli {
             .filter(|i| i.severity == Severity::Warning)
             .count();
 
-        println!("Validation Report");
-        println!("═════════════════");
-        println!();
-
-        for issue in &issues {
-            let prefix = match issue.severity {
-                Severity::Error => "ERROR".red(),
-                Severity::Warning => "WARNING".yellow(),
-                Severity::Info => "INFO".cyan(),
-            };
-            println!("[{}] {}", prefix, issue.message);
+        let mut violations = Vec::new();
+        if fail_on.contains(&FailOn::Suspect) {
+            let suspect = engine.gaps()?.suspect;
+            if !suspect.is_empty() {
+                violations.push(format!("suspect links: {}", suspect.join(", ")));
+            }
+        }
+        if fail_on.contains(&FailOn::ApprovalWithCode)
+            && let Some(d) = diff.as_ref().filter(|d| d.approval_with_code())
+        {
+            violations.push(format!(
+                "approval with code: {} approved while {} source file(s) changed",
+                d.approvals.join(", "),
+                d.source_files_changed.len()
+            ));
         }
 
-        println!();
-        println!("Summary: {} errors, {} warnings", errors, warnings);
+        if self.format == "json" {
+            let report = serde_json::json!({
+                "issues": issues,
+                "errors": errors,
+                "warnings": warnings,
+                "diff": diff,
+                "violations": violations,
+            });
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            if issues.is_empty() {
+                println!("{}", "✓ All checks passed".green());
+            } else {
+                println!("Validation Report");
+                println!("═════════════════");
+                println!();
 
-        if errors > 0 || (self.strict && warnings > 0) {
+                for issue in &issues {
+                    let prefix = match issue.severity {
+                        Severity::Error => "ERROR".red(),
+                        Severity::Warning => "WARNING".yellow(),
+                        Severity::Info => "INFO".cyan(),
+                    };
+                    println!("[{}] {}", prefix, issue.message);
+                }
+
+                println!();
+                println!("Summary: {} errors, {} warnings", errors, warnings);
+            }
+            if let Some(d) = &diff {
+                print_requirement_diff(d);
+            }
+            for v in &violations {
+                println!("{} {}", "FAILED:".red().bold(), v);
+            }
+        }
+
+        if errors > 0 || (self.strict && warnings > 0) || !violations.is_empty() {
             std::process::exit(1);
         }
 
@@ -1199,5 +1258,40 @@ impl Cli {
         }
 
         Ok(())
+    }
+}
+
+/// Text rendering of a requirement diff (LLR-0042).
+fn print_requirement_diff(d: &req_engine::diff::RequirementDiff) {
+    println!();
+    println!("Requirement changes since {}", d.base_ref);
+    println!("═════════════════════════════════════");
+    if d.is_empty() {
+        println!("  (none)");
+    }
+    for t in &d.status_transitions {
+        println!("  status   {}: {} → {}", t.id, t.from, t.to);
+    }
+    for a in &d.added {
+        println!("  added    {} ({})", a.id, a.status);
+    }
+    for r in &d.removed {
+        println!("  {} {} ({})", "removed".yellow(), r.id, r.status);
+    }
+    for id in &d.changed_approved {
+        println!("  {} {} (approved requirement)", "changed".yellow(), id);
+    }
+    for f in &d.unreadable {
+        println!(
+            "  {} {} (unreadable at {})",
+            "skipped".yellow(),
+            f,
+            d.base_ref
+        );
+    }
+    if !d.approvals.is_empty() {
+        println!();
+        println!("Approvals: {}", d.approvals.join(", "));
+        println!("Source files changed: {}", d.source_files_changed.len());
     }
 }
