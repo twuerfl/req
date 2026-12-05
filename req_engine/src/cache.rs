@@ -39,6 +39,11 @@ impl Cache {
         // surfacing SQLITE_BUSY.  When 0 it fails immediately (default).
         conn.execute_batch(&format!("PRAGMA busy_timeout = {};", busy_timeout_ms))
             .map_err(map_lock_error)?;
+        // The schema relies on ON DELETE CASCADE. The bundled SQLite enables
+        // foreign keys by default; set it explicitly so this does not depend
+        // on a compile-time flag.
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(map_lock_error)?;
 
         let cache = Self {
             conn,
@@ -92,6 +97,21 @@ impl Cache {
                 PRIMARY KEY (req_id, key),
                 FOREIGN KEY (req_id) REFERENCES requirements(id) ON DELETE CASCADE
             );
+
+            -- All parents of a requirement (LLR-0040); position 0 mirrors
+            -- requirements.parent.
+            CREATE TABLE IF NOT EXISTS requirement_parents (
+                req_id TEXT NOT NULL,
+                parent TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (req_id, parent),
+                FOREIGN KEY (req_id) REFERENCES requirements(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_requirement_parents_parent
+                ON requirement_parents(parent);
+            -- Caches created before LLR-0040 only have requirements.parent.
+            INSERT OR IGNORE INTO requirement_parents (req_id, parent, position)
+                SELECT id, parent, 0 FROM requirements WHERE parent IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS code_refs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +239,7 @@ impl Cache {
             DELETE FROM links;
             DELETE FROM attributes;
             DELETE FROM aliases;
+            DELETE FROM requirement_parents;
             DELETE FROM requirements;
             DELETE FROM file_hashes;
         "#,
@@ -229,6 +250,7 @@ impl Cache {
     // ========== Requirements ==========
 
     /// Insert or update a requirement
+    // REQ: LLR-0040
     pub fn upsert_requirement(&self, req: &Requirement) -> Result<()> {
         self.conn.execute(
             r#"
@@ -264,6 +286,16 @@ impl Cache {
             .execute("DELETE FROM aliases WHERE req_id = ?1", params![req.id])?;
         self.conn
             .execute("DELETE FROM attributes WHERE req_id = ?1", params![req.id])?;
+        self.conn.execute(
+            "DELETE FROM requirement_parents WHERE req_id = ?1",
+            params![req.id],
+        )?;
+        for (position, parent) in req.parents().iter().enumerate() {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO requirement_parents (req_id, parent, position) VALUES (?1, ?2, ?3)",
+                params![req.id, parent, position as i64],
+            )?;
+        }
 
         for alias in &req.aliases {
             self.conn.execute(
@@ -345,13 +377,14 @@ impl Cache {
     ///
     /// Used by `remove_requirement` to warn before deletion.
     // REQ: LLR-0035
+    // REQ: LLR-0040
     pub fn get_dependents(&self, id: &str) -> Result<Vec<String>> {
         let mut deps: Vec<String> = Vec::new();
 
-        // Child requirements whose parent field points to id
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT id FROM requirements WHERE parent = ?1")?;
+        // Child requirements that list id among their parents
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT req_id FROM requirement_parents WHERE parent = ?1 ORDER BY req_id",
+        )?;
         let children: Vec<String> = stmt
             .query_map(params![id], |row| row.get(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -420,6 +453,17 @@ impl Cache {
         stmt.query_map(params![req_id], |row| row.get(0))?.collect()
     }
 
+    /// Parents after the first, in their original order (LLR-0040).
+    fn load_additional_parents(
+        &self,
+        req_id: &str,
+    ) -> std::result::Result<Vec<String>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT parent FROM requirement_parents WHERE req_id = ?1 AND position > 0 ORDER BY position",
+        )?;
+        stmt.query_map(params![req_id], |row| row.get(0))?.collect()
+    }
+
     /// Key/value attributes of one requirement.
     fn load_attributes(
         &self,
@@ -455,6 +499,7 @@ impl Cache {
             status: req_lib::RequirementStatus::from_str(&status_str)
                 .unwrap_or(req_lib::RequirementStatus::Draft),
             parent: row.get(5)?,
+            additional_parents: self.load_additional_parents(&id)?,
             aliases: self.load_aliases(&id)?,
             attributes: self.load_attributes(&id)?,
             source_file: source_file_str.map(PathBuf::from),
@@ -795,7 +840,7 @@ impl Cache {
             Slug,
             r#"
             SELECT COUNT(DISTINCT r.id) FROM requirements r
-            JOIN requirements child ON child.parent = r.id
+            JOIN requirement_parents child ON child.parent = r.id
             WHERE r.type = ?1
         "#,
         )?;

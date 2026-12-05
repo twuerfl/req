@@ -41,8 +41,11 @@ impl TraceGraph {
 
         let mut children: HashMap<String, Vec<String>> = HashMap::new();
         for (id, req) in &requirements {
-            if let Some(parent) = &req.parent {
-                children.entry(parent.clone()).or_default().push(id.clone());
+            for parent in req.parents() {
+                children
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push(id.clone());
             }
         }
         // `requirements` is a HashMap; sort so child order is deterministic.
@@ -75,7 +78,53 @@ impl TraceGraph {
             .unwrap_or_default()
     }
 
-    /// Get parent of a requirement
+    /// Get all existing parents of a requirement, in declaration order.
+    // REQ: LLR-0040
+    pub fn get_parents(&self, id: &str) -> Vec<&Requirement> {
+        self.requirements
+            .get(id)
+            .map(|r| {
+                r.parents()
+                    .into_iter()
+                    .filter_map(|pid| self.requirements.get(pid))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Requirements that lie on a cycle of parent links, sorted.
+    // REQ: LLR-0040
+    pub fn find_parent_cycles(&self) -> Vec<String> {
+        let mut ids: Vec<&String> = self.requirements.keys().collect();
+        ids.sort();
+        ids.into_iter()
+            .filter(|id| self.reaches_via_parents(id, id))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `target` is reachable from `start` by following parent links.
+    fn reaches_via_parents(&self, start: &str, target: &str) -> bool {
+        let mut stack: Vec<&str> = self
+            .requirements
+            .get(start)
+            .map(|r| r.parents())
+            .unwrap_or_default();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        while let Some(id) = stack.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.insert(id)
+                && let Some(r) = self.requirements.get(id)
+            {
+                stack.extend(r.parents());
+            }
+        }
+        false
+    }
+
+    /// Get the first parent of a requirement
     pub fn get_parent(&self, id: &str) -> Option<&Requirement> {
         self.requirements
             .get(id)
@@ -141,6 +190,7 @@ impl TraceGraph {
     // REQ: LLR-0034
     // REQ: LLR-0038
     // REQ: LLR-0039
+    // REQ: LLR-0040
     pub fn find_gaps(&self) -> TraceGaps {
         let mut gaps = TraceGaps::default();
 
@@ -150,21 +200,24 @@ impl TraceGraph {
                 gaps.hlr_without_llr.push(id.clone());
             }
             // Built-in kinds check parents only where they always did (LLR);
-            // configured kinds always have their parent checked.
+            // configured kinds always have their parents checked. Every
+            // parent is checked (LLR-0040); each gap lists an ID once.
             if def.requires_parent() || def.enforce_parent_kind {
-                match &req.parent {
-                    None if def.requires_parent() => gaps.llr_without_parent.push(id.clone()),
-                    None => {}
-                    Some(parent) => match self.requirements.get(parent) {
-                        None => gaps.llr_missing_parent.push(id.clone()),
-                        Some(p) => {
-                            if def.enforce_parent_kind
-                                && !def.parents.contains(&p.req_type.id_prefix())
-                            {
-                                gaps.parent_kind_mismatch.push(id.clone());
-                            }
-                        }
-                    },
+                let parents = req.parents();
+                if parents.is_empty() && def.requires_parent() {
+                    gaps.llr_without_parent.push(id.clone());
+                }
+                if parents.iter().any(|p| !self.requirements.contains_key(*p)) {
+                    gaps.llr_missing_parent.push(id.clone());
+                }
+                if def.enforce_parent_kind
+                    && parents.iter().any(|p| {
+                        self.requirements
+                            .get(*p)
+                            .is_some_and(|p| !def.parents.contains(&p.req_type.id_prefix()))
+                    })
+                {
+                    gaps.parent_kind_mismatch.push(id.clone());
                 }
             }
             if def.expects_code() && !self.code_refs.contains_key(id) {
@@ -193,6 +246,7 @@ impl TraceGraph {
         gaps.llr_missing_parent.sort();
         gaps.llr_without_code.sort();
         gaps.parent_kind_mismatch.sort();
+        gaps.parent_cycle = self.find_parent_cycles();
         gaps.undefined_ids.sort();
         gaps.code_refs_undefined.sort();
 
@@ -202,6 +256,7 @@ impl TraceGraph {
     // REQ: LLR-0020
     /// Impact analysis: find everything affected when a requirement changes
     // REQ: LLR-0034
+    // REQ: LLR-0040
     pub fn impact_analysis(&self, req_id: &str) -> ImpactResult {
         // Ordered sets: the result lists are sorted and therefore deterministic.
         let mut affected_files: BTreeSet<PathBuf> = BTreeSet::new();
@@ -210,7 +265,10 @@ impl TraceGraph {
 
         let mut queue: Vec<&str> = vec![req_id];
         while let Some(current_id) = queue.pop() {
-            affected_requirements.insert(current_id.to_string());
+            // Already visited: parent cycles must not loop forever.
+            if !affected_requirements.insert(current_id.to_string()) {
+                continue;
+            }
 
             if let Some(children) = self.children.get(current_id) {
                 for child_id in children {
@@ -252,6 +310,7 @@ impl TraceGraph {
     // REQ: LLR-0034
     // REQ: LLR-0037
     // REQ: LLR-0039
+    // REQ: LLR-0040
     pub fn validate_with_gaps(&self, gaps: TraceGaps) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
         // Kind prefix of a requirement for messages; IDs in the structural
@@ -294,13 +353,16 @@ impl TraceGraph {
 
         for id in &gaps.parent_kind_mismatch {
             let req = &self.requirements[id];
-            let parent = req.parent.as_deref().unwrap_or_default();
-            let parent_prefix = self
-                .requirements
-                .get(parent)
-                .map(|p| p.req_type.id_prefix())
-                .unwrap_or("?");
             let allowed = req.req_type.def().parents;
+            // Report the first parent whose kind is not permitted.
+            let (parent, parent_prefix) = req
+                .parents()
+                .into_iter()
+                .find_map(|p| {
+                    let kind = self.requirements.get(p)?.req_type.id_prefix();
+                    (!allowed.contains(&kind)).then_some((p, kind))
+                })
+                .unwrap_or(("?", "?"));
             let message = if allowed.is_empty() {
                 format!(
                     "{} '{}' must not have a parent, but has {} '{}'",
@@ -322,6 +384,14 @@ impl TraceGraph {
             issues.push(ValidationIssue {
                 severity: Severity::Error,
                 message,
+                requirement_id: Some(id.clone()),
+            });
+        }
+
+        for id in &gaps.parent_cycle {
+            issues.push(ValidationIssue {
+                severity: Severity::Error,
+                message: format!("{} '{}' is part of a parent cycle", prefix(id), id),
                 requirement_id: Some(id.clone()),
             });
         }
@@ -405,14 +475,17 @@ impl TraceGraph {
 
     // REQ: LLR-0019
     /// Generate a human-readable trace tree string for a requirement
+    // REQ: LLR-0040
     pub fn trace_tree(&self, req_id: &str, depth: usize) -> Option<String> {
         let req = self.requirements.get(req_id)?;
         let indent = "  ".repeat(depth);
 
         let mut output = format!("{}{}: {}", indent, req.id, req.title);
 
-        if let Some(parent) = &req.parent {
-            output.push_str(&format!("\n{}  parent: {}", indent, parent));
+        match req.parents().as_slice() {
+            [] => {}
+            [one] => output.push_str(&format!("\n{}  parent: {}", indent, one)),
+            many => output.push_str(&format!("\n{}  parents: {}", indent, many.join(", "))),
         }
 
         if let Some(refs) = self.code_refs.get(req_id) {
@@ -456,6 +529,9 @@ pub struct TraceGaps {
     /// configured `parents` (only for project-defined kinds, LLR-0039).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent_kind_mismatch: Vec<String>,
+    /// Requirements on a cycle of parent links (LLR-0040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parent_cycle: Vec<String>,
     pub undefined_ids: Vec<String>,
     pub code_refs_undefined: Vec<String>,
     /// Requirements whose import source file has changed since import
@@ -474,6 +550,7 @@ impl TraceGaps {
             && self.llr_missing_parent.is_empty()
             && self.llr_without_code.is_empty()
             && self.parent_kind_mismatch.is_empty()
+            && self.parent_cycle.is_empty()
             && self.undefined_ids.is_empty()
             && self.code_refs_undefined.is_empty()
             && self.import_stale.is_empty()

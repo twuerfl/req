@@ -175,7 +175,7 @@ my-project/
 ---
 id: LLR-0001
 type: llr
-parent: HLR-0001
+parent: HLR-0001          # or a list: parent: [HLR-0001, HLR-0002]
 status: approved          # draft → approved → deprecated | rejected
 ---
 

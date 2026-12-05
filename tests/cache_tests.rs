@@ -45,6 +45,7 @@ fn test_upsert_requirement_insert() {
         text: "This is a test requirement.".to_string(),
         status: RequirementStatus::Approved,
         parent: Some("HLR-0001".to_string()),
+        additional_parents: vec![],
         aliases: vec!["alias-1".to_string()],
         attributes: {
             let mut attrs = std::collections::HashMap::new();

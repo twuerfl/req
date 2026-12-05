@@ -34,13 +34,42 @@ struct Frontmatter {
     title: Option<String>,
     #[serde(default)]
     status: String,
-    parent: Option<String>,
+    #[serde(default)]
+    parent: Option<ParentField>,
     #[serde(default)]
     tool_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     attributes: HashMap<String, String>,
+}
+
+/// The frontmatter `parent:` field: one ID or a list of IDs (LLR-0040).
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum ParentField {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl ParentField {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            ParentField::One(p) => vec![p],
+            ParentField::Many(ps) => ps,
+        }
+    }
+}
+
+/// The `parent:` frontmatter line: `parent: X` for one parent (unchanged
+/// format), `parent: [X, Y]` for several.
+// REQ: LLR-0040
+fn parent_line(req: &Requirement) -> Option<String> {
+    match req.parents().as_slice() {
+        [] => None,
+        [one] => Some(format!("parent: {}", one)),
+        many => Some(format!("parent: [{}]", many.join(", "))),
+    }
 }
 
 /// Markdown adapter for reading/writing requirements
@@ -76,8 +105,9 @@ impl MarkdownAdapter {
         Ok(req)
     }
 
-    // REQ: LLR-0003
     /// Parse markdown content into a requirement
+    // REQ: LLR-0003
+    // REQ: LLR-0040
     pub fn parse_content(
         &self,
         content: &str,
@@ -100,19 +130,27 @@ impl MarkdownAdapter {
 
         let text = self.clean_body(body);
 
-        Ok(Requirement {
+        let mut req = Requirement {
             id: frontmatter.id,
             req_type,
             title,
             text,
             status,
-            parent: frontmatter.parent,
+            parent: None,
+            additional_parents: Vec::new(),
             aliases: frontmatter.aliases,
             attributes: frontmatter.attributes,
             source_file,
             created: chrono::Utc::now(),
             modified: chrono::Utc::now(),
-        })
+        };
+        req.set_parents(
+            frontmatter
+                .parent
+                .map(ParentField::into_vec)
+                .unwrap_or_default(),
+        );
+        Ok(req)
     }
 
     fn extract_frontmatter<'a>(&self, content: &'a str) -> Result<(Frontmatter, &'a str)> {
@@ -195,8 +233,8 @@ impl MarkdownAdapter {
         writeln!(writer, "status: {}", req.status.as_str())?;
         writeln!(writer, "tool_version: {}", env!("CARGO_PKG_VERSION"))?;
 
-        if let Some(parent) = &req.parent {
-            writeln!(writer, "parent: {}", parent)?;
+        if let Some(line) = parent_line(req) {
+            writeln!(writer, "{}", line)?;
         }
 
         if !req.aliases.is_empty() {
@@ -241,8 +279,8 @@ impl MarkdownAdapter {
         writeln!(w, "title: {}", serde_json::to_string(&req.title).unwrap())?;
         writeln!(w, "status: {}", req.status.as_str())?;
         writeln!(w, "tool_version: {}", env!("CARGO_PKG_VERSION"))?;
-        if let Some(parent) = &req.parent {
-            writeln!(w, "parent: {}", parent)?;
+        if let Some(line) = parent_line(req) {
+            writeln!(w, "{}", line)?;
         }
         if !req.aliases.is_empty() {
             writeln!(w, "aliases:")?;
