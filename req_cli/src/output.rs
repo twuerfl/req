@@ -4,8 +4,8 @@ use colored::Colorize;
 use req_engine::FindingSeverity;
 use req_engine::ai_import::ImportResult;
 use req_engine::{
-    CriteriaReport, IndependenceResult, LineCoverageScore, MutationReport, RequirementStatus,
-    ScanResult, TrivialityReport,
+    CriteriaReport, IndependenceResult, KindRole, LineCoverageScore, MutationReport,
+    RequirementStatus, RequirementType, ScanResult, TrivialityReport,
 };
 
 /// Print the result of a scan operation
@@ -249,17 +249,29 @@ pub fn print_coverage_scores(scores: &[LineCoverageScore]) {
         )
     };
 
+    // Group by the role of the kind encoded in the ID prefix.
+    let role_of = |s: &&LineCoverageScore| {
+        s.req_id
+            .split_once('-')
+            .and_then(|(prefix, _)| RequirementType::from_prefix(prefix))
+            .map(|k| k.role())
+    };
     let llr: Vec<_> = unique
         .iter()
-        .filter(|s| s.req_id.starts_with("LLR-"))
+        .filter(|s| role_of(s) == Some(KindRole::Implementation))
         .collect();
     let tst: Vec<_> = unique
         .iter()
-        .filter(|s| s.req_id.starts_with("TST-"))
+        .filter(|s| role_of(s) == Some(KindRole::Verification))
         .collect();
     let other: Vec<_> = unique
         .iter()
-        .filter(|s| !s.req_id.starts_with("LLR-") && !s.req_id.starts_with("TST-"))
+        .filter(|s| {
+            !matches!(
+                role_of(s),
+                Some(KindRole::Implementation | KindRole::Verification)
+            )
+        })
         .collect();
 
     if !llr.is_empty() {

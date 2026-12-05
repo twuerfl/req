@@ -153,14 +153,12 @@ pub fn verify_provenance(
 }
 
 // REQ: LLR-0013
+// REQ: LLR-0038
 fn find_requirement_file(base: &Path, req_id: &str) -> Result<std::path::PathBuf> {
     let prefix = req_id.split('-').next().unwrap_or("");
-    let subdir = match prefix {
-        "HLR" => "hlr",
-        "LLR" => "llr",
-        "TST" => "tst",
-        _ => return Err(Error::RequirementNotFound(req_id.to_string())),
-    };
+    let subdir = req_lib::RequirementType::from_prefix(prefix)
+        .ok_or_else(|| Error::RequirementNotFound(req_id.to_string()))?
+        .as_str();
     Ok(crate::config::resolve_requirements_dir(base)
         .join(subdir)
         .join(format!("{}.md", req_id)))

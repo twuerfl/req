@@ -5,7 +5,7 @@
 
 use crate::Result;
 use crate::cache::Cache;
-use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement, RequirementType};
+use req_lib::{CodeRef, Coverage, KindRole, Link, LinkType, Requirement};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -93,31 +93,32 @@ impl TraceGraph {
     }
 
     /// Calculate coverage statistics from the graph
+    // REQ: LLR-0038
     pub fn calculate_coverage(&self) -> Coverage {
         let mut coverage = Coverage::default();
 
         for (id, req) in &self.requirements {
-            match req.req_type {
-                RequirementType::Hlr => {
+            match req.req_type.role() {
+                KindRole::TopLevel => {
                     coverage.hlr_total += 1;
                     if self.children.contains_key(id) {
                         coverage.hlr_with_llr += 1;
                     }
                 }
-                RequirementType::Llr => {
+                KindRole::Implementation => {
                     coverage.llr_total += 1;
                     if self.code_refs.contains_key(id) {
                         coverage.llr_implemented += 1;
                     }
                 }
-                RequirementType::Tst => {}
+                KindRole::Verification => {}
             }
         }
 
         for link in &self.links {
             if link.link_type == LinkType::Verifies
                 && let Some(target_req) = self.requirements.get(&link.target)
-                && target_req.req_type == RequirementType::Llr
+                && target_req.req_type.role() == KindRole::Implementation
             {
                 coverage.llr_tested += 1;
             }
@@ -128,17 +129,18 @@ impl TraceGraph {
 
     /// Find all traceability gaps
     // REQ: LLR-0034
+    // REQ: LLR-0038
     pub fn find_gaps(&self) -> TraceGaps {
         let mut gaps = TraceGaps::default();
 
         for (id, req) in &self.requirements {
-            match req.req_type {
-                RequirementType::Hlr => {
+            match req.req_type.role() {
+                KindRole::TopLevel => {
                     if !self.children.contains_key(id) {
                         gaps.hlr_without_llr.push(id.clone());
                     }
                 }
-                RequirementType::Llr => {
+                KindRole::Implementation => {
                     if req.parent.is_none() {
                         gaps.llr_without_parent.push(id.clone());
                     } else if let Some(parent) = &req.parent
@@ -150,7 +152,7 @@ impl TraceGraph {
                         gaps.llr_without_code.push(id.clone());
                     }
                 }
-                RequirementType::Tst => {}
+                KindRole::Verification => {}
             }
         }
 
