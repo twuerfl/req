@@ -6,7 +6,7 @@
 //! - File hashes (for incremental scanning)
 
 use crate::{Error, Result};
-use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement, RequirementType};
+use req_lib::{CodeRef, Coverage, KindRole, Link, LinkType, Requirement, RequirementType};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
@@ -718,66 +718,86 @@ impl Cache {
 
     // ========== Statistics ==========
 
-    /// Get LLRs without test coverage
+    /// Sum an integer query over every kind with `role`. The query's single
+    /// parameter `?1` is bound to the value selected by `param`.
+    fn sum_over_kinds(&self, role: KindRole, param: KindParam, sql: &str) -> Result<usize> {
+        let mut total = 0usize;
+        for kind in RequirementType::builtin()
+            .iter()
+            .filter(|k| k.role() == role)
+        {
+            let value = match param {
+                KindParam::Slug => kind.as_str().to_string(),
+                KindParam::IdPattern => format!("{}-%", kind.id_prefix()),
+            };
+            let n: i32 = self.conn.query_row(sql, params![value], |row| row.get(0))?;
+            total += n as usize;
+        }
+        Ok(total)
+    }
+
+    /// Get implementation-level requirements (LLRs) without test coverage
+    // REQ: LLR-0038
     pub fn get_llrs_without_tests(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT id FROM requirements
-            WHERE type = 'llr'
+            WHERE type = ?1
             AND id NOT IN (SELECT DISTINCT target FROM links WHERE type = 'verifies')
             ORDER BY id
         "#,
         )?;
 
-        let llrs: Vec<String> = stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut llrs: Vec<String> = Vec::new();
+        for kind in RequirementType::builtin()
+            .iter()
+            .filter(|k| k.role() == KindRole::Implementation)
+        {
+            for id in stmt.query_map(params![kind.as_str()], |row| row.get(0))? {
+                llrs.push(id?);
+            }
+        }
+        llrs.sort();
 
         Ok(llrs)
     }
 
     /// Calculate coverage statistics
+    // REQ: LLR-0038
     pub fn calculate_coverage(&self) -> Result<Coverage> {
-        let hlr_total: usize = self.conn.query_row(
-            "SELECT COUNT(*) FROM requirements WHERE type = 'hlr'",
-            [],
-            |row| row.get::<_, i32>(0).map(|n| n as usize),
-        )?;
+        const COUNT_OF_KIND: &str = "SELECT COUNT(*) FROM requirements WHERE type = ?1";
+        use KindParam::{IdPattern, Slug};
 
-        let llr_total: usize = self.conn.query_row(
-            "SELECT COUNT(*) FROM requirements WHERE type = 'llr'",
-            [],
-            |row| row.get::<_, i32>(0).map(|n| n as usize),
-        )?;
+        let hlr_total = self.sum_over_kinds(KindRole::TopLevel, Slug, COUNT_OF_KIND)?;
+        let llr_total = self.sum_over_kinds(KindRole::Implementation, Slug, COUNT_OF_KIND)?;
 
-        let hlr_with_llr: usize = self.conn.query_row(
+        let hlr_with_llr = self.sum_over_kinds(
+            KindRole::TopLevel,
+            Slug,
             r#"
             SELECT COUNT(DISTINCT r.id) FROM requirements r
             JOIN requirements child ON child.parent = r.id
-            WHERE r.type = 'hlr'
+            WHERE r.type = ?1
         "#,
-            [],
-            |row| row.get::<_, i32>(0).map(|n| n as usize),
         )?;
 
-        let llr_implemented: usize = self.conn.query_row(
+        let llr_implemented = self.sum_over_kinds(
+            KindRole::Implementation,
+            IdPattern,
             r#"
             SELECT COUNT(DISTINCT req_id) FROM code_refs
-            WHERE req_id LIKE 'LLR-%'
+            WHERE req_id LIKE ?1
         "#,
-            [],
-            |row| row.get::<_, i32>(0).map(|n| n as usize),
         )?;
 
-        let llr_tested: usize = self
-            .conn
-            .query_row(
+        let llr_tested = self
+            .sum_over_kinds(
+                KindRole::Implementation,
+                IdPattern,
                 r#"
             SELECT COUNT(DISTINCT target) FROM links
-            WHERE type = 'verifies' AND target LIKE 'LLR-%'
+            WHERE type = 'verifies' AND target LIKE ?1
         "#,
-                [],
-                |row| row.get::<_, i32>(0).map(|n| n as usize),
             )
             .unwrap_or(0);
 
@@ -905,6 +925,15 @@ fn map_lock_error(e: rusqlite::Error) -> crate::Error {
         }
     }
     crate::Error::Database(e)
+}
+
+/// Which per-kind value [`Cache::sum_over_kinds`] binds to `?1`.
+#[derive(Clone, Copy)]
+enum KindParam {
+    /// The kind's slug as stored in `requirements.type` (e.g. `"llr"`).
+    Slug,
+    /// A `LIKE` pattern matching the kind's IDs (e.g. `"LLR-%"`).
+    IdPattern,
 }
 
 #[cfg(test)]

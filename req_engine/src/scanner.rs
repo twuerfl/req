@@ -57,6 +57,13 @@ pub struct CodeScanner {
     end_req_regex: Regex,
 }
 
+/// Regex matching the IDs of `kinds`, e.g. `(HLR|LLR|TST)-(\d+)`.
+// REQ: LLR-0038
+fn id_pattern(kinds: &[RequirementType]) -> String {
+    let prefixes: Vec<String> = kinds.iter().map(|k| regex::escape(k.id_prefix())).collect();
+    format!(r"({})-(\d+)", prefixes.join("|"))
+}
+
 impl CodeScanner {
     /// Create a new scanner with compiled regexes
     pub fn new() -> Self {
@@ -67,7 +74,8 @@ impl CodeScanner {
                 .expect("Invalid VERIFIES regex"),
             criterion_regex: Regex::new(r"CRITERION:\s*([A-Z]+-\d+)\s*#(\d+)")
                 .expect("Invalid CRITERION regex"),
-            id_regex: Regex::new(r"(HLR|LLR|TST)-(\d+)").expect("Invalid ID regex"),
+            id_regex: Regex::new(&id_pattern(RequirementType::builtin()))
+                .expect("Invalid ID regex"),
             begin_req_regex: Regex::new(r"BEGIN-REQ:\s*([A-Z]+-\d+)")
                 .expect("Invalid BEGIN-REQ regex"),
             end_req_regex: Regex::new(r"END-REQ:\s*([A-Z]+-\d+)").expect("Invalid END-REQ regex"),

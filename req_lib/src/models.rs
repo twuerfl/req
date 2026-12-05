@@ -5,48 +5,166 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Requirement type - HLR (High-Level), LLR (Low-Level), or TST (Test)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RequirementType {
-    /// High-Level Requirement
-    Hlr,
-    /// Low-Level Requirement
-    Llr,
-    /// Test specification
-    Tst,
+/// What a requirement kind is for. Trace, gap and coverage rules are
+/// expressed via roles instead of concrete kinds (LLR-0038).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KindRole {
+    /// Top of the local hierarchy; expected to be refined by children (HLR).
+    TopLevel,
+    /// Refines a parent and is expected to be implemented in code and
+    /// verified by tests (LLR).
+    Implementation,
+    /// Verification artefact (TST).
+    Verification,
 }
 
+/// Definition of one requirement kind.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct KindDef {
+    /// Lowercase identifier used in frontmatter `type:` and directory names.
+    pub slug: &'static str,
+    /// Uppercase prefix used in requirement IDs (`<prefix>-NNNN`).
+    pub prefix: &'static str,
+    /// Human-readable name.
+    pub name: &'static str,
+    /// Role of the kind in trace, gap and coverage rules.
+    pub role: KindRole,
+    /// Additional accepted spellings for [`RequirementType::from_str`].
+    pub aliases: &'static [&'static str],
+}
+
+static HLR_DEF: KindDef = KindDef {
+    slug: "hlr",
+    prefix: "HLR",
+    name: "High-Level Requirement",
+    role: KindRole::TopLevel,
+    aliases: &[],
+};
+static LLR_DEF: KindDef = KindDef {
+    slug: "llr",
+    prefix: "LLR",
+    name: "Low-Level Requirement",
+    role: KindRole::Implementation,
+    aliases: &[],
+};
+static TST_DEF: KindDef = KindDef {
+    slug: "tst",
+    prefix: "TST",
+    name: "Test Specification",
+    role: KindRole::Verification,
+    aliases: &["test"],
+};
+
+/// Requirement kind — a cheap, copyable handle to a [`KindDef`].
+///
+/// The built-in kinds are available as `RequirementType::Hlr`, `::Llr` and
+/// `::Tst`. All kind-specific knowledge (prefix, slug, role) lives in the
+/// definition; callers query it instead of matching on concrete kinds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequirementType(&'static KindDef);
+
+#[allow(non_upper_case_globals)]
 impl RequirementType {
+    /// High-Level Requirement
+    pub const Hlr: Self = Self(&HLR_DEF);
+    /// Low-Level Requirement
+    pub const Llr: Self = Self(&LLR_DEF);
+    /// Test specification
+    pub const Tst: Self = Self(&TST_DEF);
+
+    const BUILTIN: [Self; 3] = [Self::Hlr, Self::Llr, Self::Tst];
+
+    /// All built-in kinds, in hierarchy order (HLR, LLR, TST).
+    // REQ: LLR-0038
+    pub fn builtin() -> &'static [Self] {
+        &Self::BUILTIN
+    }
+
+    /// The kind's definition.
+    pub fn def(&self) -> &'static KindDef {
+        self.0
+    }
+
     /// Returns the lowercase string representation (e.g., `"hlr"`)
     pub fn as_str(&self) -> &'static str {
-        match self {
-            RequirementType::Hlr => "hlr",
-            RequirementType::Llr => "llr",
-            RequirementType::Tst => "tst",
-        }
+        self.0.slug
     }
 
     /// Parses a string into a `RequirementType`; returns `None` for unknown values
     // Intentionally not `std::str::FromStr`: returns `Option` and is part of the
     // qualified public API; changing the signature requires its own LLR.
     #[allow(clippy::should_implement_trait)]
+    // REQ: LLR-0038
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "hlr" => Some(RequirementType::Hlr),
-            "llr" => Some(RequirementType::Llr),
-            "tst" | "test" => Some(RequirementType::Tst),
-            _ => None,
-        }
+        let lower = s.to_lowercase();
+        Self::builtin()
+            .iter()
+            .copied()
+            .find(|t| t.0.slug == lower || t.0.aliases.contains(&lower.as_str()))
+    }
+
+    /// Looks up a kind by its exact ID prefix (e.g. `"LLR"`).
+    // REQ: LLR-0038
+    pub fn from_prefix(prefix: &str) -> Option<Self> {
+        Self::builtin()
+            .iter()
+            .copied()
+            .find(|t| t.0.prefix == prefix)
     }
 
     /// Get the ID prefix for this requirement type
     pub fn id_prefix(&self) -> &'static str {
-        match self {
-            RequirementType::Hlr => "HLR",
-            RequirementType::Llr => "LLR",
-            RequirementType::Tst => "TST",
+        self.0.prefix
+    }
+
+    /// Human-readable name of the kind.
+    pub fn name(&self) -> &'static str {
+        self.0.name
+    }
+
+    /// Role of the kind in trace, gap and coverage rules.
+    pub fn role(&self) -> KindRole {
+        self.0.role
+    }
+}
+
+impl std::fmt::Debug for RequirementType {
+    /// Prints like the former enum variants (`Hlr`, `Llr`, `Tst`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut chars = self.0.slug.chars();
+        if let Some(first) = chars.next() {
+            write!(f, "{}{}", first.to_ascii_uppercase(), chars.as_str())?;
         }
+        Ok(())
+    }
+}
+
+impl Serialize for RequirementType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RequirementType {
+    /// Accepts exactly the slug (`"hlr"`, `"llr"`, `"tst"`), as before.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Self::builtin()
+            .iter()
+            .copied()
+            .find(|t| t.0.slug == s)
+            .ok_or_else(|| {
+                let expected: Vec<&str> = Self::builtin().iter().map(|t| t.as_str()).collect();
+                serde::de::Error::custom(format!(
+                    "unknown variant `{s}`, expected one of {}",
+                    expected
+                        .iter()
+                        .map(|e| format!("`{e}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
     }
 }
 

@@ -15,6 +15,8 @@
 
 use crate::adapter::RequirementAdapter;
 use crate::{Error, Result};
+#[cfg(feature = "reqif")]
+use req_lib::KindRole;
 use req_lib::{Requirement, RequirementStatus, RequirementType};
 use std::collections::HashMap;
 use std::path::Path;
@@ -247,11 +249,12 @@ impl ReqIfAdapter {
     /// ReqIF SPEC-OBJECT-TYPE name used on export for a requirement type.
     #[cfg(feature = "reqif")]
     // REQ: LLR-0009
+    // REQ: LLR-0038
     fn type_name(&self, req_type: RequirementType) -> String {
-        let configured = match req_type {
-            RequirementType::Hlr => &self.mapping.hlr_type,
-            RequirementType::Llr => &self.mapping.llr_type,
-            RequirementType::Tst => &self.mapping.tst_type,
+        let configured = match req_type.role() {
+            KindRole::TopLevel => &self.mapping.hlr_type,
+            KindRole::Implementation => &self.mapping.llr_type,
+            KindRole::Verification => &self.mapping.tst_type,
         };
         configured
             .clone()

@@ -22,6 +22,6 @@ pub use audit::{
     TrivialityFinding, TrivialityPattern, TrivialityReport,
 };
 pub use models::{
-    AiExport, CodeRef, Coverage, Link, LinkType, Requirement, RequirementStatus, RequirementType,
-    SCHEMA_VERSION,
+    AiExport, CodeRef, Coverage, KindDef, KindRole, Link, LinkType, Requirement, RequirementStatus,
+    RequirementType, SCHEMA_VERSION,
 };

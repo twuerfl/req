@@ -369,7 +369,7 @@ impl Cli {
 
         println!("{} {} created", "✓".green(), req.id);
 
-        if req_type == RequirementType::Llr && parent.is_none() {
+        if req_type.role() == req_engine::KindRole::Implementation && parent.is_none() {
             println!("{} Consider adding --parent <HLR-xxxx>", "Note:".yellow());
         }
 

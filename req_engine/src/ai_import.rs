@@ -8,7 +8,7 @@
 
 use crate::Result;
 use crate::cache::Cache;
-use req_lib::{Requirement, RequirementStatus, RequirementType};
+use req_lib::{KindRole, Requirement, RequirementStatus, RequirementType};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -133,7 +133,7 @@ pub fn import_suggestions(
             }
         };
 
-        if req_type == RequirementType::Llr {
+        if req_type.role() == KindRole::Implementation {
             match &suggestion.parent {
                 Some(parent_id) => {
                     if !cache.requirement_exists(parent_id)? {
@@ -184,10 +184,11 @@ pub fn import_suggestions(
     Ok(result)
 }
 
+// REQ: LLR-0038
 fn is_valid_id_format(id: &str) -> bool {
     let parts: Vec<&str> = id.split('-').collect();
     if parts.len() != 2 {
         return false;
     }
-    ["HLR", "LLR", "TST"].contains(&parts[0]) && parts[1].chars().all(|c| c.is_ascii_digit())
+    RequirementType::from_prefix(parts[0]).is_some() && parts[1].chars().all(|c| c.is_ascii_digit())
 }
