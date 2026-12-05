@@ -413,6 +413,7 @@ impl ReqEngine {
 
     /// Run the triviality detector across all code refs for one LLR, or all LLRs.
     // REQ: LLR-0026
+    // REQ: LLR-0034
     pub fn audit_triviality(&self, req_id: Option<&str>) -> Result<Vec<TrivialityReport>> {
         let refs: Vec<CodeRef> = if let Some(id) = req_id {
             self.cache.get_code_refs_for_requirement(id)?
@@ -420,7 +421,9 @@ impl ReqEngine {
             self.cache.get_all_code_refs()?
         };
 
-        let mut by_req: HashMap<String, Vec<req_lib::TrivialityFinding>> = HashMap::new();
+        // BTreeMap: reports come out sorted by requirement ID (LLR-0034).
+        let mut by_req: std::collections::BTreeMap<String, Vec<req_lib::TrivialityFinding>> =
+            std::collections::BTreeMap::new();
 
         for cr in &refs {
             let findings =

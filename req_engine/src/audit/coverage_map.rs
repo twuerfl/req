@@ -216,6 +216,10 @@ pub fn parse_llvm_cov_report(
         }
     }
 
+    // `code_refs` is a HashMap: sort for deterministic output (LLR-0034).
+    // The sort is stable, so refs of one requirement in one file keep their
+    // (deterministic) order from the cache.
+    scores.sort_by(|a, b| a.req_id.cmp(&b.req_id).then_with(|| a.file.cmp(&b.file)));
     Ok(scores)
 }
 
