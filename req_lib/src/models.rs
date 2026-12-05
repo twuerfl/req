@@ -156,6 +156,10 @@ pub struct Requirement {
     /// non-empty, so single-parent output is unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_parents: Vec<String>,
+    /// Content hash of each parent at the time the link was confirmed,
+    /// keyed by parent ID (LLR-0041). Serialised only when non-empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub parent_hashes: std::collections::BTreeMap<String, String>,
     /// External UUIDs (for ReqIF round-trip)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
@@ -186,6 +190,7 @@ impl Requirement {
             status: RequirementStatus::Draft,
             parent: None,
             additional_parents: Vec::new(),
+            parent_hashes: std::collections::BTreeMap::new(),
             aliases: Vec::new(),
             attributes: HashMap::new(),
             source_file: None,

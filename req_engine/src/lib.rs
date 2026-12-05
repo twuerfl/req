@@ -39,6 +39,7 @@ pub mod error;
 pub mod parser;
 pub mod provenance;
 pub mod scanner;
+pub mod suspect;
 pub mod trace;
 
 pub use engine::{MigrateResult, ReqEngine, ScanResult};

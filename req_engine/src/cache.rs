@@ -109,6 +109,14 @@ impl Cache {
             );
             CREATE INDEX IF NOT EXISTS idx_requirement_parents_parent
                 ON requirement_parents(parent);
+            -- Confirmed content hash per parent link (LLR-0041).
+            CREATE TABLE IF NOT EXISTS parent_hashes (
+                req_id TEXT NOT NULL,
+                parent TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                PRIMARY KEY (req_id, parent),
+                FOREIGN KEY (req_id) REFERENCES requirements(id) ON DELETE CASCADE
+            );
             -- Caches created before LLR-0040 only have requirements.parent.
             INSERT OR IGNORE INTO requirement_parents (req_id, parent, position)
                 SELECT id, parent, 0 FROM requirements WHERE parent IS NOT NULL;
@@ -240,6 +248,7 @@ impl Cache {
             DELETE FROM attributes;
             DELETE FROM aliases;
             DELETE FROM requirement_parents;
+            DELETE FROM parent_hashes;
             DELETE FROM requirements;
             DELETE FROM file_hashes;
         "#,
@@ -290,6 +299,16 @@ impl Cache {
             "DELETE FROM requirement_parents WHERE req_id = ?1",
             params![req.id],
         )?;
+        self.conn.execute(
+            "DELETE FROM parent_hashes WHERE req_id = ?1",
+            params![req.id],
+        )?;
+        for (parent, hash) in &req.parent_hashes {
+            self.conn.execute(
+                "INSERT INTO parent_hashes (req_id, parent, hash) VALUES (?1, ?2, ?3)",
+                params![req.id, parent, hash],
+            )?;
+        }
         for (position, parent) in req.parents().iter().enumerate() {
             self.conn.execute(
                 "INSERT OR IGNORE INTO requirement_parents (req_id, parent, position) VALUES (?1, ?2, ?3)",
@@ -464,6 +483,18 @@ impl Cache {
         stmt.query_map(params![req_id], |row| row.get(0))?.collect()
     }
 
+    /// Confirmed parent hashes of one requirement (LLR-0041).
+    fn load_parent_hashes(
+        &self,
+        req_id: &str,
+    ) -> std::result::Result<std::collections::BTreeMap<String, String>, rusqlite::Error> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT parent, hash FROM parent_hashes WHERE req_id = ?1")?;
+        stmt.query_map(params![req_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     /// Key/value attributes of one requirement.
     fn load_attributes(
         &self,
@@ -500,6 +531,7 @@ impl Cache {
                 .unwrap_or(req_lib::RequirementStatus::Draft),
             parent: row.get(5)?,
             additional_parents: self.load_additional_parents(&id)?,
+            parent_hashes: self.load_parent_hashes(&id)?,
             aliases: self.load_aliases(&id)?,
             attributes: self.load_attributes(&id)?,
             source_file: source_file_str.map(PathBuf::from),

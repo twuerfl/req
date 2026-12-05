@@ -99,6 +99,7 @@ req gaps
 | `check [--strict]` | Validate all links; exits 1 on warnings in strict mode |
 | `impact <ID>` | Impact analysis — what else is affected by this change |
 | `remove <ID>` | Remove a requirement file and purge its cache entries |
+| `confirm <ID>\|--all` | Re-confirm parent links after a parent changed (clears suspect links) |
 | `migrate` | Upgrade requirement files to the current schema version |
 | `check-provenance` | Validate that all requirements have `tool_version` provenance |
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
@@ -242,6 +243,26 @@ not refined by any other kind is implemented in code. Gaps, coverage and
 `req check` apply the matching rules to every kind. Invalid definitions
 (duplicate or malformed prefixes, unknown parents, cycles) stop `req` with an
 explanatory error.
+
+---
+
+## Suspect Links
+
+When a child is created or imported, `req` records the content hash of each
+parent (title, text, status) in the child's frontmatter:
+
+```yaml
+parent: HLR-0001
+parent_hashes:
+  HLR-0001: 3f2a9c1d4e5b6a7c
+```
+
+If the parent changes later, the child is *suspect*: `req gaps` lists it and
+`req check` warns (fails with `--strict`) until someone reviews the child and
+runs `req confirm <ID>`. Only the `parent_hashes` block changes, so the review
+shows up as a small, explicit Git diff. Links recorded before this feature are
+listed as *unconfirmed* by `req gaps`; `req confirm --all` records the current
+state for all of them.
 
 ---
 

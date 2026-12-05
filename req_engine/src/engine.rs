@@ -100,6 +100,7 @@ impl ReqEngine {
     /// with a file that is not yet in the cache (e.g. a fresh clone before the
     /// first `req scan`). An existing file is never overwritten.
     // REQ: LLR-0006
+    // REQ: LLR-0041
     pub fn create_requirement(
         &self,
         req_type: RequirementType,
@@ -136,6 +137,9 @@ impl ReqEngine {
             )));
         }
 
+        let req = self
+            .with_parent_hashes(std::slice::from_ref(&req))?
+            .remove(0);
         self.write_requirement_files(std::slice::from_ref(&req))?;
         self.cache.upsert_requirement(&req)?;
 
@@ -155,11 +159,86 @@ impl ReqEngine {
     }
 
     /// Write requirement files and upsert them into the cache.
+    ///
+    /// Parent links are (re-)confirmed: every requirement records the
+    /// current hash of its parents, which may be part of the same batch.
+    // REQ: LLR-0041
     pub fn store_requirements(&self, requirements: &[Requirement]) -> Result<()> {
         for req in requirements {
             self.cache.upsert_requirement(req)?;
         }
-        self.write_requirement_files(requirements)
+        let stamped = self.with_parent_hashes(requirements)?;
+        for req in &stamped {
+            self.cache.upsert_requirement(req)?;
+        }
+        self.write_requirement_files(&stamped)
+    }
+
+    /// Copies of `requirements` with the current hashes of their parents.
+    fn with_parent_hashes(&self, requirements: &[Requirement]) -> Result<Vec<Requirement>> {
+        requirements
+            .iter()
+            .map(|req| {
+                let mut req = req.clone();
+                let mut lookup_err = None;
+                crate::suspect::stamp_parent_hashes(&mut req, |id| {
+                    self.cache.get_requirement(id).unwrap_or_else(|e| {
+                        lookup_err = Some(e);
+                        None
+                    })
+                });
+                match lookup_err {
+                    Some(e) => Err(e),
+                    None => Ok(req),
+                }
+            })
+            .collect()
+    }
+
+    /// Re-confirm the parent links of `id`: record the current hash of each
+    /// parent in its file (only the `parent_hashes` block changes) and cache.
+    ///
+    /// Returns `true` when the file changed.
+    // REQ: LLR-0041
+    pub fn confirm(&self, id: &str) -> Result<bool> {
+        self.load_requirements_from_disk()?;
+        self.confirm_loaded(id)
+    }
+
+    /// Re-confirm every requirement that has parents; returns the IDs whose
+    /// file changed, sorted.
+    // REQ: LLR-0041
+    pub fn confirm_all(&self) -> Result<Vec<String>> {
+        self.load_requirements_from_disk()?;
+        let mut changed = Vec::new();
+        for req in self.list_requirements(None)? {
+            if !req.parents().is_empty() && self.confirm_loaded(&req.id)? {
+                changed.push(req.id);
+            }
+        }
+        Ok(changed)
+    }
+
+    fn confirm_loaded(&self, id: &str) -> Result<bool> {
+        let req = self
+            .cache
+            .get_requirement(id)?
+            .ok_or_else(|| Error::RequirementNotFound(id.to_string()))?;
+        let stamped = self
+            .with_parent_hashes(std::slice::from_ref(&req))?
+            .remove(0);
+        let path = req
+            .source_file
+            .clone()
+            .unwrap_or_else(|| self.requirement_path(&req));
+        let original = std::fs::read_to_string(&path)?;
+        let updated = crate::adapter::markdown::set_parent_hashes_in_content(&original, &stamped)?;
+        let changed = updated != original;
+        if changed {
+            std::fs::write(&path, updated)?;
+        }
+        self.cache.upsert_requirement(&stamped)?;
+        Ok(changed)
     }
 
     /// Remove a requirement from disk and/or the cache.
@@ -805,6 +884,7 @@ impl ReqEngine {
 
     /// Import AI suggestions.
     // REQ: LLR-0037
+    // REQ: LLR-0041
     pub fn import_ai(
         &self,
         suggestions: AiSuggestions,
@@ -814,7 +894,11 @@ impl ReqEngine {
         let result = crate::ai_import::import_suggestions(suggestions, &self.cache, &options)?;
 
         if !options.dry_run && !result.imported.is_empty() {
-            self.write_requirement_files(&result.imported)?;
+            let stamped = self.with_parent_hashes(&result.imported)?;
+            for req in &stamped {
+                self.cache.upsert_requirement(req)?;
+            }
+            self.write_requirement_files(&stamped)?;
 
             // Record import source for staleness detection
             if let Some(ref path) = source_path {
