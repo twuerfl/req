@@ -172,3 +172,128 @@ fn test_export_json_stable_for_same_state() {
     let b = engine.export("json", None).unwrap();
     assert_eq!(a, b, "export json must be stable across calls");
 }
+
+/// Seed `n` LLRs below one HLR, each with its own code file, so that any
+/// HashMap-ordered output would differ from sorted order.
+fn seed_wide_tree(engine: &ReqEngine, base: &std::path::Path, n: usize) -> Vec<String> {
+    use req_engine::RequirementStatus;
+    let mut hlr = Requirement::new("HLR-0001".into(), RequirementType::Hlr, "Root".into());
+    hlr.status = RequirementStatus::Approved;
+    let mut reqs = vec![hlr];
+    let src = base.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let mut ids = Vec::new();
+    for i in (1..=n).rev() {
+        let id = format!("LLR-{i:04}");
+        let mut llr = Requirement::new(id.clone(), RequirementType::Llr, id.clone());
+        llr.parent = Some("HLR-0001".into());
+        llr.status = RequirementStatus::Approved;
+        reqs.push(llr);
+        // A stub body, so the triviality audit reports every LLR.
+        std::fs::write(
+            src.join(format!("f{i:04}.rs")),
+            format!("// REQ: {id}\nfn f{i}() -> Result<(), ()> {{\n    Ok(())\n}}\n"),
+        )
+        .unwrap();
+        ids.push(id);
+    }
+    engine.store_requirements(&reqs).unwrap();
+    engine.scan(None, true).unwrap();
+    ids.sort();
+    ids
+}
+
+/// TC-0039-07: impact analysis and the trace tree list requirements, files
+/// and children in sorted order.
+// VERIFIES: LLR-0034
+#[test]
+fn test_impact_and_trace_are_sorted() {
+    let tmp = TempDir::new().unwrap();
+    let engine = setup(&tmp);
+    let ids = seed_wide_tree(&engine, tmp.path(), 25);
+
+    let impact = engine.impact("HLR-0001").unwrap();
+    let mut expected = ids.clone();
+    expected.insert(0, "HLR-0001".to_string());
+    assert_eq!(impact.affected_requirements, expected);
+    let mut files = impact.affected_files.clone();
+    files.sort();
+    assert_eq!(impact.affected_files, files);
+    assert_eq!(impact.affected_files.len(), 25);
+
+    let tree = engine.trace_tree("HLR-0001").unwrap();
+    let children: Vec<&str> = tree
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- LLR-"))
+        .collect();
+    let mut sorted = children.clone();
+    sorted.sort();
+    assert_eq!(children.len(), 25);
+    assert_eq!(children, sorted);
+}
+
+/// TC-0039-08: audit triviality, mutation and coverage reports are sorted by
+/// requirement ID.
+// VERIFIES: LLR-0034
+#[test]
+fn test_audit_reports_are_sorted() {
+    let tmp = TempDir::new().unwrap();
+    let engine = setup(&tmp);
+    let ids = seed_wide_tree(&engine, tmp.path(), 25);
+
+    let triviality: Vec<String> = engine
+        .audit_triviality(None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.req_id)
+        .collect();
+    assert_eq!(triviality, ids);
+
+    let src = tmp.path().join("src");
+    let mutants: Vec<String> = (1..=25)
+        .map(|i| {
+            format!(
+                r#"{{"file":"{}","line":2,"outcome":"Caught"}}"#,
+                src.join(format!("f{i:04}.rs"))
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            )
+        })
+        .collect();
+    let mutants_path = tmp.path().join("mutants.json");
+    std::fs::write(&mutants_path, format!("[{}]", mutants.join(","))).unwrap();
+    let mutation: Vec<String> = engine
+        .audit_mutation(&mutants_path)
+        .unwrap()
+        .scores
+        .into_iter()
+        .map(|s| s.req_id)
+        .collect();
+    assert_eq!(mutation, ids);
+
+    let files: Vec<String> = (1..=25)
+        .map(|i| {
+            format!(
+                r#"{{"filename":"{}","segments":[[1,0,1,true,true],[5,0,0,true,false]]}}"#,
+                src.join(format!("f{i:04}.rs"))
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            )
+        })
+        .collect();
+    let cov_path = tmp.path().join("cov.json");
+    std::fs::write(
+        &cov_path,
+        format!(r#"{{"data":[{{"files":[{}]}}]}}"#, files.join(",")),
+    )
+    .unwrap();
+    let coverage: Vec<String> = engine
+        .audit_coverage(&cov_path)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.req_id)
+        .collect();
+    assert_eq!(coverage, ids);
+}

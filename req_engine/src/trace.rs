@@ -6,7 +6,7 @@
 use crate::Result;
 use crate::cache::Cache;
 use req_lib::{CodeRef, Coverage, KindRole, Link, LinkType, Requirement};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 /// Traceability graph representing all requirement relationships
@@ -44,6 +44,10 @@ impl TraceGraph {
             if let Some(parent) = &req.parent {
                 children.entry(parent.clone()).or_default().push(id.clone());
             }
+        }
+        // `requirements` is a HashMap; sort so child order is deterministic.
+        for ids in children.values_mut() {
+            ids.sort();
         }
 
         Ok(Self {
@@ -184,10 +188,12 @@ impl TraceGraph {
 
     // REQ: LLR-0020
     /// Impact analysis: find everything affected when a requirement changes
+    // REQ: LLR-0034
     pub fn impact_analysis(&self, req_id: &str) -> ImpactResult {
-        let mut affected_files: HashSet<PathBuf> = HashSet::new();
-        let mut affected_requirements: HashSet<String> = HashSet::new();
-        let mut affected_tests: HashSet<String> = HashSet::new();
+        // Ordered sets: the result lists are sorted and therefore deterministic.
+        let mut affected_files: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut affected_requirements: BTreeSet<String> = BTreeSet::new();
+        let mut affected_tests: BTreeSet<String> = BTreeSet::new();
 
         let mut queue: Vec<&str> = vec![req_id];
         while let Some(current_id) = queue.pop() {

@@ -47,7 +47,7 @@ fn check_independence_git(
 ) -> Result<IndependenceResult> {
     use git2::Repository;
     use req_lib::IndependenceViolation;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, BTreeSet};
 
     let repo = match Repository::discover(base) {
         Ok(r) => r,
@@ -63,8 +63,9 @@ fn check_independence_git(
         }
     };
 
-    let mut impl_ids: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut test_ids: HashMap<String, HashSet<String>> = HashMap::new();
+    // Ordered collections keep violations and identity lists sorted (LLR-0034).
+    let mut impl_ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut test_ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut warnings: Vec<IndependenceWarning> = Vec::new();
 
     collect_identities(&repo, impl_refs, &mut impl_ids, &mut warnings);
@@ -95,7 +96,7 @@ fn check_independence_git(
 fn collect_identities(
     repo: &git2::Repository,
     refs: &[CodeRef],
-    ids: &mut std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ids: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     warnings: &mut Vec<IndependenceWarning>,
 ) {
     for cr in refs {

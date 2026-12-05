@@ -22,7 +22,9 @@ pub fn parse_mutants_report(
         .map_err(|e| Error::Parse(format!("cargo mutants JSON parse error: {e}")))?;
 
     // Accumulate per-req_id counters
-    let mut totals: HashMap<String, (usize, usize, usize)> = HashMap::new(); // (total, caught, missed)
+    // (total, caught, missed); BTreeMap keeps scores sorted by ID (LLR-0034)
+    let mut totals: std::collections::BTreeMap<String, (usize, usize, usize)> =
+        std::collections::BTreeMap::new();
     let mut untagged: usize = 0;
 
     for record in &records {
