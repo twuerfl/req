@@ -5,6 +5,7 @@
 
 use crate::Result;
 use crate::cache::Cache;
+use crate::suspect::{LinkState, link_state};
 use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -191,6 +192,7 @@ impl TraceGraph {
     // REQ: LLR-0038
     // REQ: LLR-0039
     // REQ: LLR-0040
+    // REQ: LLR-0041
     pub fn find_gaps(&self) -> TraceGaps {
         let mut gaps = TraceGaps::default();
 
@@ -223,6 +225,18 @@ impl TraceGraph {
             if def.expects_code() && !self.code_refs.contains_key(id) {
                 gaps.llr_without_code.push(id.clone());
             }
+            // Suspect / unconfirmed parent links (LLR-0041); each ID once.
+            let states: Vec<LinkState> = req
+                .parents()
+                .into_iter()
+                .filter_map(|p| self.requirements.get(p))
+                .map(|p| link_state(req, p))
+                .collect();
+            if states.contains(&LinkState::Suspect) {
+                gaps.suspect.push(id.clone());
+            } else if states.contains(&LinkState::Unconfirmed) {
+                gaps.unconfirmed.push(id.clone());
+            }
         }
 
         for link in &self.links {
@@ -246,6 +260,8 @@ impl TraceGraph {
         gaps.llr_missing_parent.sort();
         gaps.llr_without_code.sort();
         gaps.parent_kind_mismatch.sort();
+        gaps.suspect.sort();
+        gaps.unconfirmed.sort();
         gaps.parent_cycle = self.find_parent_cycles();
         gaps.undefined_ids.sort();
         gaps.code_refs_undefined.sort();
@@ -311,6 +327,7 @@ impl TraceGraph {
     // REQ: LLR-0037
     // REQ: LLR-0039
     // REQ: LLR-0040
+    // REQ: LLR-0041
     pub fn validate_with_gaps(&self, gaps: TraceGaps) -> Vec<ValidationIssue> {
         let mut issues = Vec::new();
         // Kind prefix of a requirement for messages; IDs in the structural
@@ -392,6 +409,31 @@ impl TraceGraph {
             issues.push(ValidationIssue {
                 severity: Severity::Error,
                 message: format!("{} '{}' is part of a parent cycle", prefix(id), id),
+                requirement_id: Some(id.clone()),
+            });
+        }
+
+        // Unconfirmed links are listed by `gaps` only; they are not a defect.
+        for id in &gaps.suspect {
+            let req = &self.requirements[id];
+            let changed: Vec<&str> = req
+                .parents()
+                .into_iter()
+                .filter(|p| {
+                    self.requirements
+                        .get(*p)
+                        .is_some_and(|parent| link_state(req, parent) == LinkState::Suspect)
+                })
+                .collect();
+            issues.push(ValidationIssue {
+                severity: Severity::Warning,
+                message: format!(
+                    "{} '{}' is suspect: parent {} changed since it was confirmed (review, then `req confirm {}`)",
+                    prefix(id),
+                    id,
+                    changed.join(", "),
+                    id
+                ),
                 requirement_id: Some(id.clone()),
             });
         }
@@ -532,6 +574,14 @@ pub struct TraceGaps {
     /// Requirements on a cycle of parent links (LLR-0040).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent_cycle: Vec<String>,
+    /// Requirements with a parent that changed since the link was confirmed
+    /// (LLR-0041).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suspect: Vec<String>,
+    /// Requirements with a parent link that was never confirmed (no stored
+    /// hash, e.g. created before LLR-0041). Informational.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
     pub undefined_ids: Vec<String>,
     pub code_refs_undefined: Vec<String>,
     /// Requirements whose import source file has changed since import
@@ -551,6 +601,7 @@ impl TraceGaps {
             && self.llr_without_code.is_empty()
             && self.parent_kind_mismatch.is_empty()
             && self.parent_cycle.is_empty()
+            && self.suspect.is_empty()
             && self.undefined_ids.is_empty()
             && self.code_refs_undefined.is_empty()
             && self.import_stale.is_empty()

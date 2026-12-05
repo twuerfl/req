@@ -37,6 +37,8 @@ struct Frontmatter {
     #[serde(default)]
     parent: Option<ParentField>,
     #[serde(default)]
+    parent_hashes: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     tool_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aliases: Vec<String>,
@@ -70,6 +72,85 @@ fn parent_line(req: &Requirement) -> Option<String> {
         [one] => Some(format!("parent: {}", one)),
         many => Some(format!("parent: [{}]", many.join(", "))),
     }
+}
+
+/// The `parent_hashes:` frontmatter block (empty when there are none).
+// REQ: LLR-0041
+fn parent_hashes_lines(req: &Requirement) -> Vec<String> {
+    if req.parent_hashes.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec!["parent_hashes:".to_string()];
+    lines.extend(
+        req.parent_hashes
+            .iter()
+            .map(|(parent, hash)| format!("  {}: {}", parent, hash)),
+    );
+    lines
+}
+
+/// Replace (or insert) the `parent_hashes:` block in the frontmatter of
+/// `content`, leaving every other line untouched. The block goes right after
+/// the `parent:` field. Line endings of the file are preserved.
+// REQ: LLR-0041
+pub fn set_parent_hashes_in_content(content: &str, req: &Requirement) -> Result<String> {
+    let nl = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines: Vec<&str> = content.split(nl).collect();
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return Err(Error::Parse("No YAML frontmatter found".to_string()));
+    }
+    let end = lines
+        .iter()
+        .skip(1)
+        .position(|l| l.trim_end() == "---")
+        .map(|i| i + 1)
+        .ok_or_else(|| Error::Parse("Unclosed YAML frontmatter".to_string()))?;
+
+    // A top-level key plus its indented continuation lines.
+    let field_range = |key: &str| -> Option<(usize, usize)> {
+        let start = (1..end).find(|&i| lines[i].starts_with(&format!("{key}:")))?;
+        let mut stop = start + 1;
+        while stop < end && (lines[stop].starts_with(' ') || lines[stop].starts_with('\t')) {
+            stop += 1;
+        }
+        Some((start, stop))
+    };
+
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    if let Some((start, stop)) = field_range("parent_hashes") {
+        out.drain(start..stop);
+    }
+    let new_block = parent_hashes_lines(req);
+    if !new_block.is_empty() {
+        // Recompute positions on the (possibly shortened) frontmatter.
+        let current: Vec<&str> = out.iter().map(String::as_str).collect();
+        let end = current
+            .iter()
+            .skip(1)
+            .position(|l| l.trim_end() == "---")
+            .map(|i| i + 1)
+            .unwrap_or(1);
+        let insert_at = (1..end)
+            .find(|&i| current[i].starts_with("parent:"))
+            .map(|start| {
+                let mut stop = start + 1;
+                while stop < end
+                    && (current[stop].starts_with(' ') || current[stop].starts_with('\t'))
+                {
+                    stop += 1;
+                }
+                stop
+            })
+            .unwrap_or(end);
+        for (offset, line) in new_block.into_iter().enumerate() {
+            out.insert(insert_at + offset, line);
+        }
+    }
+    Ok(out.join(nl))
 }
 
 /// Markdown adapter for reading/writing requirements
@@ -138,6 +219,7 @@ impl MarkdownAdapter {
             status,
             parent: None,
             additional_parents: Vec::new(),
+            parent_hashes: frontmatter.parent_hashes,
             aliases: frontmatter.aliases,
             attributes: frontmatter.attributes,
             source_file,
@@ -236,6 +318,9 @@ impl MarkdownAdapter {
         if let Some(line) = parent_line(req) {
             writeln!(writer, "{}", line)?;
         }
+        for line in parent_hashes_lines(req) {
+            writeln!(writer, "{}", line)?;
+        }
 
         if !req.aliases.is_empty() {
             writeln!(writer, "aliases:")?;
@@ -280,6 +365,9 @@ impl MarkdownAdapter {
         writeln!(w, "status: {}", req.status.as_str())?;
         writeln!(w, "tool_version: {}", env!("CARGO_PKG_VERSION"))?;
         if let Some(line) = parent_line(req) {
+            writeln!(w, "{}", line)?;
+        }
+        for line in parent_hashes_lines(req) {
             writeln!(w, "{}", line)?;
         }
         if !req.aliases.is_empty() {

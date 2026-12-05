@@ -189,6 +189,16 @@ pub enum Commands {
         #[arg(short = 'y', long)]
         yes: bool,
     },
+
+    /// Re-confirm parent links after reviewing changed parents (suspect links)
+    Confirm {
+        /// Requirement ID whose parent links to confirm (e.g. LLR-0042)
+        #[arg(required_unless_present = "all")]
+        id: Option<String>,
+        /// Confirm every requirement that has parents
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -314,6 +324,7 @@ impl Cli {
                 force,
                 yes,
             } => self.cmd_remove(&base, id, *cache_only, *force, *yes),
+            Commands::Confirm { id, all } => self.cmd_confirm(&base, id.as_deref(), *all),
         };
 
         match result {
@@ -380,6 +391,38 @@ impl Cli {
             );
         }
 
+        Ok(())
+    }
+
+    // REQ: LLR-0041
+    fn cmd_confirm(
+        &self,
+        base: &std::path::Path,
+        id: Option<&str>,
+        all: bool,
+    ) -> anyhow::Result<()> {
+        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let changed = if all {
+            engine.confirm_all()?
+        } else {
+            let id = id.expect("clap requires an ID without --all");
+            if engine.confirm(id)? {
+                vec![id.to_string()]
+            } else {
+                Vec::new()
+            }
+        };
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&changed)?);
+            return Ok(());
+        }
+        if changed.is_empty() {
+            println!("{} Parent links already confirmed", "✓".green());
+        } else {
+            for id in &changed {
+                println!("{} {} confirmed", "✓".green(), id);
+            }
+        }
         Ok(())
     }
 
@@ -629,8 +672,37 @@ impl Cli {
             println!();
         }
 
+        if !gaps.parent_cycle.is_empty() {
+            println!("Requirements on a parent cycle:");
+            for id in &gaps.parent_cycle {
+                println!("  - {}", id);
+            }
+            println!();
+        }
+
+        // REQ: LLR-0041
+        if !gaps.suspect.is_empty() {
+            println!("Suspect links (parent changed since confirmation):");
+            for id in &gaps.suspect {
+                println!("  - {}", id);
+            }
+            println!("  → review, then `req confirm <ID>`");
+            println!();
+        }
+
         if gaps.is_empty() && llrs_without_tests.is_empty() {
             println!("{}", "✓ No gaps found".green());
+        }
+
+        // Informational, not a gap: links recorded before LLR-0041.
+        if !gaps.unconfirmed.is_empty() {
+            println!();
+            println!(
+                "Unconfirmed parent links ({}): {}",
+                gaps.unconfirmed.len(),
+                gaps.unconfirmed.join(", ")
+            );
+            println!("  → `req confirm --all` records the current parent state");
         }
 
         Ok(())

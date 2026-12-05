@@ -105,6 +105,17 @@ pub struct RemoveInput {
     pub force: bool,
 }
 
+/// Input for `req_confirm`
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ConfirmInput {
+    /// Requirement ID whose parent links to confirm (e.g. `"LLR-0042"`)
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Confirm every requirement that has parents
+    #[serde(default)]
+    pub all: bool,
+}
+
 /// Input for `req_import`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ImportInput {
@@ -366,6 +377,33 @@ impl ReqServer {
             self.with_engine(|e| e.remove_requirement(&input.id, input.cache_only, input.force))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
+        )?)]))
+    }
+
+    /// Re-confirm parent links (clears suspect links).
+    #[tool(
+        description = "Re-confirm the parent links of a requirement after reviewing its changed parents: records the parents' current content hash in the file (`parent_hashes`). Pass `id`, or `all: true` for every requirement with parents. Returns the IDs whose file changed as JSON."
+    )]
+    // REQ: LLR-0041
+    pub fn req_confirm(
+        &self,
+        Parameters(input): Parameters<ConfirmInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let changed: Vec<String> = match (&input.id, input.all) {
+            (_, true) => self.with_engine(|e| e.confirm_all())?,
+            (Some(id), false) => {
+                if self.with_engine(|e| e.confirm(id))? {
+                    vec![id.clone()]
+                } else {
+                    Vec::new()
+                }
+            }
+            (None, false) => {
+                return Err(ErrorData::invalid_params("pass `id` or `all: true`", None));
+            }
+        };
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &changed,
         )?)]))
     }
 
