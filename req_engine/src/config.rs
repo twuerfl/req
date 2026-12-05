@@ -23,6 +23,10 @@ pub struct Config {
     /// Default adapter
     #[serde(default = "default_adapter")]
     pub default_adapter: String,
+    /// Project-defined requirement kinds (`[[kinds]]`); empty means the
+    /// built-in HLR → LLR → TST kinds (LLR-0039).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<req_lib::KindSpec>,
 }
 
 fn default_source_dirs() -> Vec<String> {
@@ -45,6 +49,7 @@ impl Default for Config {
             requirements_dir: default_requirements_dir(),
             profiles: std::collections::HashMap::new(),
             default_adapter: "markdown".to_string(),
+            kinds: Vec::new(),
         }
     }
 }
@@ -73,6 +78,13 @@ impl Config {
 
         fs::write(path, content).map_err(Error::Io)?;
         Ok(())
+    }
+
+    /// The validated kind set of this configuration.
+    // REQ: LLR-0039
+    pub fn kind_set(&self) -> Result<req_lib::KindSet> {
+        req_lib::KindSet::from_specs(&self.kinds)
+            .map_err(|msg| Error::Config(format!("invalid [[kinds]] in .req/config.toml: {msg}")))
     }
 
     /// Get the requirements directory path

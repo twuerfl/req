@@ -206,6 +206,45 @@ fn test_adc_sampling_rate() { ... }
 
 ---
 
+## Requirement Kinds
+
+By default a project has three kinds: `HLR` → `LLR` → `TST`. A project can
+define its own hierarchy of any depth in `.req/config.toml`:
+
+```toml
+[[kinds]]
+prefix = "SYS"
+name   = "System Requirement"
+
+[[kinds]]
+prefix  = "SUB"
+parents = ["SYS"]
+
+[[kinds]]
+prefix  = "SW"
+parents = ["SUB"]
+
+[[kinds]]
+prefix  = "VT"
+role    = "verification"
+parents = ["SW"]
+```
+
+- `prefix` — uppercase letters; IDs become `SYS-0001`, files live in
+  `requirements/sys/`.
+- `parents` — the kinds a parent may have. `req check` reports a parent of
+  any other kind.
+- `role` — `requirement` (default) or `verification`.
+
+The structural role follows from the parent rules: a kind without parents is
+top level, a kind that is refined further is intermediate, and a kind that is
+not refined by any other kind is implemented in code. Gaps, coverage and
+`req check` apply the matching rules to every kind. Invalid definitions
+(duplicate or malformed prefixes, unknown parents, cycles) stop `req` with an
+explanatory error.
+
+---
+
 ## Adapter Support
 
 | Adapter | Status | Description |

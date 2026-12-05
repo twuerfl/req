@@ -6,18 +6,53 @@
 
 use crate::adapter::RequirementAdapter;
 use crate::{Error, Result};
-use req_lib::{AiExport, CodeRef, Link, Requirement};
+use req_lib::{AiExport, CodeRef, KindSet, Link, Requirement, RequirementType};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
 /// JSON adapter for reading/writing requirements
-pub struct JsonAdapter;
+pub struct JsonAdapter {
+    /// Kinds accepted in the `type` field on import.
+    kinds: KindSet,
+}
 
 impl JsonAdapter {
-    /// Create a new JsonAdapter
+    /// Create a new JsonAdapter for the built-in kinds
     pub fn new() -> Self {
-        Self
+        Self::with_kinds(KindSet::builtin())
+    }
+
+    /// Create a JsonAdapter that accepts the given project kinds
+    pub fn with_kinds(kinds: KindSet) -> Self {
+        Self { kinds }
+    }
+
+    /// Parse a JSON array of requirements, resolving `type` via the kind set.
+    // REQ: LLR-0007
+    // REQ: LLR-0039
+    fn parse(&self, content: &str) -> Result<Vec<Requirement>> {
+        let mut values: Vec<serde_json::Value> = serde_json::from_str(content)?;
+        let mut kinds = Vec::with_capacity(values.len());
+        for value in &mut values {
+            let type_str = value
+                .get("type")
+                .and_then(|t| t.as_str())
+                .ok_or_else(|| Error::Parse("requirement without `type`".to_string()))?;
+            let kind = self
+                .kinds
+                .parse(type_str)
+                .ok_or_else(|| Error::InvalidRequirementType(type_str.to_string()))?;
+            kinds.push(kind);
+            // Placeholder for serde; the real kind is set below.
+            value["type"] = serde_json::Value::from(RequirementType::Llr.as_str());
+        }
+        let mut requirements: Vec<Requirement> =
+            serde_json::from_value(serde_json::Value::Array(values))?;
+        for (req, kind) in requirements.iter_mut().zip(kinds) {
+            req.req_type = kind;
+        }
+        Ok(requirements)
     }
 }
 
@@ -35,14 +70,12 @@ impl RequirementAdapter for JsonAdapter {
     fn read(&self, source: &Path) -> Result<Vec<Requirement>> {
         if source.is_file() {
             let content = fs::read_to_string(source)?;
-            let requirements: Vec<Requirement> = serde_json::from_str(&content)?;
-            Ok(requirements)
+            self.parse(&content)
         } else {
             let json_file = source.join("requirements.json");
             if json_file.exists() {
                 let content = fs::read_to_string(&json_file)?;
-                let requirements: Vec<Requirement> = serde_json::from_str(&content)?;
-                Ok(requirements)
+                self.parse(&content)
             } else {
                 Err(Error::NoRequirementsDir)
             }

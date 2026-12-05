@@ -13,6 +13,7 @@
 #![warn(missing_docs)]
 
 pub mod audit;
+pub mod kinds;
 pub mod models;
 
 pub use audit::{
@@ -22,6 +23,6 @@ pub use audit::{
     TrivialityFinding, TrivialityPattern, TrivialityReport,
 };
 pub use models::{
-    AiExport, CodeRef, Coverage, KindDef, KindRole, Link, LinkType, Requirement, RequirementStatus,
-    RequirementType, SCHEMA_VERSION,
+    AiExport, CodeRef, Coverage, KindDef, KindRole, KindSet, KindSpec, KindSpecRole, Link,
+    LinkType, Requirement, RequirementStatus, RequirementType, SCHEMA_VERSION,
 };
