@@ -34,6 +34,7 @@ pub mod ai_import;
 pub mod audit;
 pub mod cache;
 pub mod config;
+pub mod diff;
 pub mod engine;
 pub mod error;
 pub mod parser;

@@ -105,6 +105,13 @@ pub struct RemoveInput {
     pub force: bool,
 }
 
+/// Input for `req_diff`
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct DiffInput {
+    /// Git reference to compare the requirement files with (e.g. `"origin/main"`)
+    pub git_ref: String,
+}
+
 /// Input for `req_confirm`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ConfirmInput {
@@ -262,6 +269,21 @@ impl ReqServer {
     #[tool(description = "Validate all requirement links and return a list of errors and warnings")]
     pub fn req_check(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.validate())?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
+    }
+
+    /// Requirement changes since a Git reference (LLR-0042).
+    #[tool(
+        description = "Compare requirement files with a Git reference: status transitions, added/removed requirements, changed approved requirements, approvals and changed source files (read-only, local git)"
+    )]
+    // REQ: LLR-0042
+    pub fn req_diff(
+        &self,
+        Parameters(input): Parameters<DiffInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self.with_engine(|e| e.diff_against(&input.git_ref))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))

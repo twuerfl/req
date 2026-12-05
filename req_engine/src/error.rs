@@ -58,4 +58,7 @@ pub enum Error {
          Stop the MCP server or use --wait <seconds> to retry."
     )]
     DatabaseLocked,
+
+    #[error("Git error: {0}")]
+    Git(String),
 }

@@ -489,6 +489,30 @@ impl ReqEngine {
         Ok(issues)
     }
 
+    /// Compare the requirement files at `git_ref` with the working tree and
+    /// list the source files changed since `git_ref`.
+    // REQ: LLR-0042
+    pub fn diff_against(&self, git_ref: &str) -> Result<crate::diff::RequirementDiff> {
+        let req_dir = self.config.requirements_path(&self.base);
+        let adapter = self.markdown();
+        let (old, unreadable) = if req_dir.is_dir() {
+            crate::diff::requirements_at_ref(&req_dir, git_ref, &adapter)?
+        } else {
+            crate::diff::validate_ref(git_ref)?;
+            (Vec::new(), Vec::new())
+        };
+        let new = if req_dir.is_dir() {
+            adapter.read(&req_dir)?
+        } else {
+            Vec::new()
+        };
+        let mut diff = crate::diff::diff_requirements(&old, &new);
+        diff.base_ref = git_ref.to_string();
+        diff.unreadable = unreadable;
+        diff.source_files_changed = crate::diff::changed_source_files(&self.base, git_ref)?;
+        Ok(diff)
+    }
+
     /// Trace tree for a requirement.
     pub fn trace_tree(&self, id: &str) -> Result<String> {
         let graph = self.graph()?;
