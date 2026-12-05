@@ -209,7 +209,10 @@ impl TraceGraph {
                 if parents.is_empty() && def.requires_parent() {
                     gaps.llr_without_parent.push(id.clone());
                 }
-                if parents.iter().any(|p| !self.requirements.contains_key(*p)) {
+                if parents
+                    .iter()
+                    .any(|p| !self.requirements.contains_key(*p) && !is_namespaced(p))
+                {
                     gaps.llr_missing_parent.push(id.clone());
                 }
                 if def.enforce_parent_kind
@@ -239,21 +242,33 @@ impl TraceGraph {
             }
         }
 
+        // IDs still qualified after canonicalisation belong to a namespace
+        // that is not the local one (LLR-0043); report them once, as such.
+        let mut unknown_ns = std::collections::BTreeSet::new();
+        for req in self.requirements.values() {
+            unknown_ns.extend(req.parents().into_iter().filter(|p| is_namespaced(p)));
+        }
+
         for link in &self.links {
             if link.link_type != LinkType::Verifies && !self.requirements.contains_key(&link.source)
             {
                 gaps.undefined_ids.push(link.source.clone());
             }
-            if !self.requirements.contains_key(&link.target) {
+            if is_namespaced(&link.target) {
+                unknown_ns.insert(&link.target);
+            } else if !self.requirements.contains_key(&link.target) {
                 gaps.undefined_ids.push(link.target.clone());
             }
         }
 
         for req_id in self.code_refs.keys() {
-            if !self.requirements.contains_key(req_id) {
+            if is_namespaced(req_id) {
+                unknown_ns.insert(req_id);
+            } else if !self.requirements.contains_key(req_id) {
                 gaps.code_refs_undefined.push(req_id.clone());
             }
         }
+        gaps.unknown_namespace = unknown_ns.into_iter().map(str::to_string).collect();
 
         gaps.hlr_without_llr.sort();
         gaps.llr_without_parent.sort();
@@ -454,6 +469,18 @@ impl TraceGraph {
             });
         }
 
+        // REQ: LLR-0043
+        for id in &gaps.unknown_namespace {
+            let ns = req_lib::namespace::split_namespace(id)
+                .0
+                .unwrap_or_default();
+            issues.push(ValidationIssue {
+                severity: Severity::Error,
+                message: format!("'{id}' is in unknown namespace '{ns}'"),
+                requirement_id: Some(id.clone()),
+            });
+        }
+
         for id in &gaps.code_refs_undefined {
             issues.push(ValidationIssue {
                 severity: Severity::Error,
@@ -495,7 +522,8 @@ impl TraceGraph {
                     requirement_id: None,
                 });
             }
-            if !self.requirements.contains_key(&link.target) {
+            // Namespaced targets are reported as unknown namespace (LLR-0043).
+            if !self.requirements.contains_key(&link.target) && !is_namespaced(&link.target) {
                 issues.push(ValidationIssue {
                     severity: Severity::Error,
                     message: format!("Link target '{}' does not exist", link.target),
@@ -590,6 +618,10 @@ pub struct TraceGaps {
     /// Requirements whose import source file no longer exists
     // REQ: LLR-0037
     pub import_orphaned: Vec<String>,
+    /// Referenced IDs in a namespace other than the local `project_id`
+    /// (LLR-0043), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_namespace: Vec<String>,
 }
 
 impl TraceGaps {
@@ -606,6 +638,7 @@ impl TraceGaps {
             && self.code_refs_undefined.is_empty()
             && self.import_stale.is_empty()
             && self.import_orphaned.is_empty()
+            && self.unknown_namespace.is_empty()
     }
 }
 
@@ -645,4 +678,9 @@ impl std::fmt::Display for Severity {
             Severity::Info => write!(f, "INFO"),
         }
     }
+}
+
+/// `true` for an ID qualified with a namespace (`NS:ID`).
+fn is_namespaced(id: &str) -> bool {
+    req_lib::namespace::split_namespace(id).0.is_some()
 }

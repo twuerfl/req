@@ -57,6 +57,7 @@ impl ReqEngine {
 
         let config = Config::load(&Config::config_path(base))?;
         let kinds = config.kind_set()?;
+        config.namespace()?;
         let mut cache = Cache::open(&config.cache_path(base), busy_timeout_ms)?;
         cache.set_kinds(kinds);
 
@@ -70,6 +71,33 @@ impl ReqEngine {
     /// Initialize a new project in `base`, then open it.
     pub fn init(base: &Path, name: Option<&str>) -> Result<()> {
         config::init_project(base, name)
+    }
+
+    /// The local namespace (`project_id`), validated when the engine was opened.
+    // REQ: LLR-0043
+    pub fn namespace(&self) -> Option<&str> {
+        self.config.project_id.as_deref()
+    }
+
+    /// Reduce a (possibly qualified) ID given by a caller to the local form.
+    // REQ: LLR-0043
+    pub fn local_id(&self, id: &str) -> String {
+        req_lib::namespace::canonical_id(id, self.namespace())
+    }
+
+    /// Bring requirements read from files or imports into canonical form.
+    fn canonicalize(&self, reqs: &mut [Requirement]) {
+        for r in reqs {
+            req_lib::namespace::canonicalize_requirement(r, self.namespace());
+        }
+    }
+
+    /// Qualify requirements for export when a `project_id` is configured.
+    // REQ: LLR-0043
+    pub fn qualify_for_export(&self, reqs: &mut [Requirement]) {
+        for r in reqs {
+            req_lib::namespace::qualify_requirement(r, self.namespace());
+        }
     }
 
     /// The requirement kinds active in this project.
@@ -117,6 +145,8 @@ impl ReqEngine {
         self.load_requirements_from_disk()?;
         let existing_ids = self.cache.get_all_ids()?;
         let id = Requirement::generate_id(req_type, &existing_ids);
+        let parent = parent.map(|p| self.local_id(p));
+        let parent = parent.as_deref();
 
         if let Some(pid) = parent
             && !self.cache.requirement_exists(pid)?
@@ -164,6 +194,9 @@ impl ReqEngine {
     /// current hash of its parents, which may be part of the same batch.
     // REQ: LLR-0041
     pub fn store_requirements(&self, requirements: &[Requirement]) -> Result<()> {
+        let mut requirements = requirements.to_vec();
+        self.canonicalize(&mut requirements);
+        let requirements = requirements.as_slice();
         for req in requirements {
             self.cache.upsert_requirement(req)?;
         }
@@ -202,7 +235,7 @@ impl ReqEngine {
     // REQ: LLR-0041
     pub fn confirm(&self, id: &str) -> Result<bool> {
         self.load_requirements_from_disk()?;
-        self.confirm_loaded(id)
+        self.confirm_loaded(&self.local_id(id))
     }
 
     /// Re-confirm every requirement that has parents; returns the IDs whose
@@ -257,6 +290,8 @@ impl ReqEngine {
         cache_only: bool,
         force: bool,
     ) -> Result<RemoveResult> {
+        let id = self.local_id(id);
+        let id = id.as_str();
         let req = self
             .cache
             .get_requirement(id)?
@@ -339,8 +374,11 @@ impl ReqEngine {
                 continue;
             }
 
-            for (file, tags) in scanner.scan_directory(dir)? {
+            for (file, mut tags) in scanner.scan_directory(dir)? {
                 total_files += 1;
+                for tag in &mut tags {
+                    tag.req_id = self.local_id(&tag.req_id);
+                }
 
                 let refs = CodeScanner::tags_to_code_refs(&file, &tags);
 
@@ -420,7 +458,8 @@ impl ReqEngine {
         if !req_dir.is_dir() {
             return Ok(());
         }
-        let on_disk = self.markdown().read(&req_dir)?;
+        let mut on_disk = self.markdown().read(&req_dir)?;
+        self.canonicalize(&mut on_disk);
         let loaded: std::collections::HashSet<&str> =
             on_disk.iter().map(|r| r.id.as_str()).collect();
         for req in &on_disk {
@@ -506,6 +545,9 @@ impl ReqEngine {
         } else {
             Vec::new()
         };
+        let (mut old, mut new) = (old, new);
+        self.canonicalize(&mut old);
+        self.canonicalize(&mut new);
         let mut diff = crate::diff::diff_requirements(&old, &new);
         diff.base_ref = git_ref.to_string();
         diff.unreadable = unreadable;
@@ -515,6 +557,8 @@ impl ReqEngine {
 
     /// Trace tree for a requirement.
     pub fn trace_tree(&self, id: &str) -> Result<String> {
+        let id = self.local_id(id);
+        let id = id.as_str();
         let graph = self.graph()?;
         graph
             .trace_tree(id, 0)
@@ -523,6 +567,8 @@ impl ReqEngine {
 
     /// Impact analysis for a requirement.
     pub fn impact(&self, id: &str) -> Result<ImpactResult> {
+        let id = self.local_id(id);
+        let id = id.as_str();
         let graph = self.graph()?;
         if !graph.requirements.contains_key(id) {
             return Err(Error::RequirementNotFound(id.to_string()));
@@ -536,6 +582,8 @@ impl ReqEngine {
     // REQ: LLR-0026
     // REQ: LLR-0034
     pub fn audit_triviality(&self, req_id: Option<&str>) -> Result<Vec<TrivialityReport>> {
+        let req_id = req_id.map(|i| self.local_id(i));
+        let req_id = req_id.as_deref();
         let refs: Vec<CodeRef> = if let Some(id) = req_id {
             self.cache.get_code_refs_for_requirement(id)?
         } else {
@@ -564,6 +612,8 @@ impl ReqEngine {
     /// Build a criterion linkage report for a single LLR.
     // REQ: LLR-0029
     pub fn audit_criteria(&self, req_id: &str) -> Result<CriteriaReport> {
+        let req_id = self.local_id(req_id);
+        let req_id = req_id.as_str();
         let req = self
             .cache
             .get_requirement(req_id)?
@@ -751,6 +801,8 @@ impl ReqEngine {
     /// Check author independence between implementation and test spans for one LLR (or all).
     // REQ: LLR-0031
     pub fn audit_independence(&self, req_id: Option<&str>) -> Result<IndependenceResult> {
+        let req_id = req_id.map(|i| self.local_id(i));
+        let req_id = req_id.as_deref();
         let (impl_refs, test_refs) = if let Some(id) = req_id {
             (
                 self.cache.get_code_refs_for_requirement(id)?,
@@ -804,6 +856,8 @@ impl ReqEngine {
     /// Export requirements as JSON or Markdown. `"ai-context"` is also accepted (used by MCP).
     // REQ: LLR-0034
     pub fn export(&self, format: &str, id: Option<&str>) -> Result<String> {
+        let id = id.map(|i| self.local_id(i));
+        let id = id.as_deref();
         let graph = self.graph()?;
 
         match format {
@@ -819,6 +873,7 @@ impl ReqEngine {
                     graph.requirements.values().cloned().collect()
                 };
                 requirements.sort_by(|a, b| a.id.cmp(&b.id));
+                self.qualify_for_export(&mut requirements);
                 Ok(serde_json::to_string_pretty(&requirements)?)
             }
             "ai-context" | "ai" => {
@@ -841,7 +896,23 @@ impl ReqEngine {
                         cr
                     })
                     .collect();
-                let export = AiExport::new(requirements, graph.links, code_refs, coverage);
+                let mut links = graph.links;
+                let mut code_refs = code_refs;
+                if let Some(ns) = self.namespace() {
+                    let q = |id: &str| req_lib::namespace::qualify_id(id, Some(ns));
+                    self.qualify_for_export(&mut requirements);
+                    for link in &mut links {
+                        // Verifies links have a file path as source.
+                        if link.link_type != LinkType::Verifies {
+                            link.source = q(&link.source);
+                        }
+                        link.target = q(&link.target);
+                    }
+                    for cr in &mut code_refs {
+                        cr.req_id = q(&cr.req_id);
+                    }
+                }
+                let export = AiExport::new(requirements, links, code_refs, coverage);
                 Ok(serde_json::to_string_pretty(&export)?)
             }
             "markdown" | "md" => {
@@ -856,6 +927,7 @@ impl ReqEngine {
                     graph.requirements.values().cloned().collect()
                 };
                 requirements.sort_by(|a, b| a.id.cmp(&b.id));
+                self.qualify_for_export(&mut requirements);
                 let adapter = self.markdown();
                 let parts: Vec<String> = requirements
                     .iter()
@@ -882,6 +954,7 @@ impl ReqEngine {
         };
 
         let mut requirements = requirements;
+        self.canonicalize(&mut requirements);
         if let Some(p) = provenance {
             for req in &mut requirements {
                 req.attributes
@@ -915,6 +988,11 @@ impl ReqEngine {
         options: ImportOptions,
     ) -> Result<ImportResult> {
         let source_path = options.source_path.clone();
+        let mut suggestions = suggestions;
+        for sg in &mut suggestions.suggestions {
+            sg.id = sg.id.as_deref().map(|i| self.local_id(i));
+            sg.parent = sg.parent.as_deref().map(|p| self.local_id(p));
+        }
         let result = crate::ai_import::import_suggestions(suggestions, &self.cache, &options)?;
 
         if !options.dry_run && !result.imported.is_empty() {

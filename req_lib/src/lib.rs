@@ -15,6 +15,7 @@
 pub mod audit;
 pub mod kinds;
 pub mod models;
+pub mod namespace;
 
 pub use audit::{
     AUDIT_PROMPT_HINT, AUDIT_SCHEMA_VERSION, AuditBundle, AuditCriterion, CriteriaReport,

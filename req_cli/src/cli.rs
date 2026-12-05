@@ -656,6 +656,14 @@ impl Cli {
             println!();
         }
 
+        if !gaps.unknown_namespace.is_empty() {
+            println!("IDs in unknown namespaces:");
+            for id in &gaps.unknown_namespace {
+                println!("  - {}", id);
+            }
+            println!();
+        }
+
         if !llrs_without_tests.is_empty() {
             println!(
                 "{} ({}):",
@@ -954,7 +962,8 @@ impl Cli {
 
         // Sorted and with aliases, so re-exports reuse the original ReqIF
         // identifiers and produce stable output.
-        let requirements = engine.list_requirements(None)?;
+        let mut requirements = engine.list_requirements(None)?;
+        engine.qualify_for_export(&mut requirements);
         let adapter = ReqIfAdapter::with_mapping(reqif_mapping).with_kinds(engine.kinds().clone());
         adapter.write(&requirements, output)?;
 
@@ -1276,14 +1285,14 @@ fn print_requirement_diff(d: &req_engine::diff::RequirementDiff) {
         println!("  added    {} ({})", a.id, a.status);
     }
     for r in &d.removed {
-        println!("  {} {} ({})", "removed".yellow(), r.id, r.status);
+        println!("  {}  {} ({})", "removed".yellow(), r.id, r.status);
     }
     for id in &d.changed_approved {
-        println!("  {} {} (approved requirement)", "changed".yellow(), id);
+        println!("  {}  {} (approved requirement)", "changed".yellow(), id);
     }
     for f in &d.unreadable {
         println!(
-            "  {} {} (unreadable at {})",
+            "  {}  {} (unreadable at {})",
             "skipped".yellow(),
             f,
             d.base_ref

@@ -27,6 +27,10 @@ pub struct Config {
     /// built-in HLR → LLR → TST kinds (LLR-0039).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<req_lib::KindSpec>,
+    /// Namespace of this project's requirement IDs (`<project_id>:<ID>`,
+    /// LLR-0043); `None` keeps IDs unqualified everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 fn default_source_dirs() -> Vec<String> {
@@ -50,6 +54,7 @@ impl Default for Config {
             profiles: std::collections::HashMap::new(),
             default_adapter: "markdown".to_string(),
             kinds: Vec::new(),
+            project_id: None,
         }
     }
 }
@@ -85,6 +90,18 @@ impl Config {
     pub fn kind_set(&self) -> Result<req_lib::KindSet> {
         req_lib::KindSet::from_specs(&self.kinds)
             .map_err(|msg| Error::Config(format!("invalid [[kinds]] in .req/config.toml: {msg}")))
+    }
+
+    /// The validated local namespace (`project_id`), if configured.
+    // REQ: LLR-0043
+    pub fn namespace(&self) -> Result<Option<&str>> {
+        match self.project_id.as_deref() {
+            Some(ns) if !req_lib::namespace::is_valid_namespace(ns) => Err(Error::Config(format!(
+                "invalid project_id '{ns}' in .req/config.toml: expected an uppercase letter \
+                 followed by uppercase letters, digits or '_'"
+            ))),
+            ns => Ok(ns),
+        }
     }
 
     /// Get the requirements directory path

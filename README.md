@@ -246,6 +246,21 @@ explanatory error.
 
 ---
 
+## Namespaced IDs
+
+A project can declare its own namespace in `.req/config.toml`:
+
+```toml
+project_id = "BMS"
+```
+
+IDs may then be written qualified, e.g. `parent: BMS:HLR-0001` or
+`// REQ: BMS:LLR-0007`. The local namespace resolves to the local requirement
+and unqualified IDs keep working. References to other namespaces (e.g.
+`SYS:HLR-0001`) are reported by `req check` until upstream baselines make them
+known. With a `project_id`, exports (JSON, Markdown, AI context, ReqIF) write
+every local ID qualified; importing them again yields the local IDs.
+
 ## Suspect Links
 
 When a child is created or imported, `req` records the content hash of each
