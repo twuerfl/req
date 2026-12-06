@@ -123,6 +123,14 @@ pub struct PullInput {
     pub allow_dirty: bool,
 }
 
+/// Input for `req_collect`
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct CollectInput {
+    /// Downstream ID to collect (default: all configured downstreams)
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
 /// Input for `req_publish`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PublishInput {
@@ -309,6 +317,21 @@ impl ReqServer {
         Parameters(input): Parameters<PullInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.pull(input.id.as_deref(), input.allow_dirty))?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
+    }
+
+    /// Collect downstream trace bundles (LLR-0046, experimental).
+    #[tool(
+        description = "Collect the trace bundles of the configured downstream projects (local paths, no network) into .req/downstream/, verify their hash chain and update .req/downstream.lock; reports outdated baselines and links"
+    )]
+    // REQ: LLR-0046
+    pub fn req_collect(
+        &self,
+        Parameters(input): Parameters<CollectInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self.with_engine(|e| e.collect(input.id.as_deref()))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))

@@ -121,11 +121,101 @@ impl ReqEngine {
     pub fn graph(&self) -> Result<TraceGraph> {
         let graph = TraceGraph::from_cache(&self.cache)?;
         let lock = self.upstream_lock()?;
-        if lock.upstream.is_empty() {
+        let collected = self.collected()?;
+        if lock.upstream.is_empty() && collected.is_empty() {
             return Ok(graph);
         }
-        let known = lock.upstream.iter().map(|u| u.id.clone()).collect();
-        Ok(graph.with_external(self.external_requirements()?, known))
+        let mut known: std::collections::BTreeSet<String> =
+            lock.upstream.iter().map(|u| u.id.clone()).collect();
+        let mut external = self.external_requirements()?;
+        // REQ: LLR-0046
+        if let Some(ns) = self.namespace() {
+            external.extend(crate::downstream::to_requirements(&collected, ns));
+            known.extend(collected.iter().map(|c| c.id.clone()));
+        }
+        Ok(graph.with_external(external, known))
+    }
+
+    /// The collected downstream bundles that match `.req/downstream.lock`
+    /// (LLR-0046); empty without a `project_id`.
+    // REQ: LLR-0046
+    pub fn collected(&self) -> Result<Vec<crate::downstream::Collected>> {
+        if self.namespace().is_none() {
+            return Ok(Vec::new());
+        }
+        crate::downstream::load(&self.base)
+    }
+
+    /// Local requirements by canonical ID, read from the files.
+    fn local_requirement_map(&self) -> HashMap<String, Requirement> {
+        let mut reqs = self.read_local_requirements();
+        self.canonicalize(&mut reqs);
+        reqs.into_iter().map(|r| (r.id.clone(), r)).collect()
+    }
+
+    /// Collect the configured downstream bundles (all, or only `id`) into
+    /// `.req/downstream/` and update `.req/downstream.lock` (LLR-0046).
+    // REQ: LLR-0046
+    pub fn collect(&self, id: Option<&str>) -> Result<Vec<crate::downstream::CollectResult>> {
+        let ns = self.namespace().ok_or_else(|| {
+            Error::Config("req collect needs a project_id in .req/config.toml".to_string())
+        })?;
+        let specs = self.config.downstreams()?;
+        if let Some(id) = id
+            && !specs.iter().any(|s| s.id == id)
+        {
+            return Err(Error::Config(format!(
+                "no [[downstream]] with id '{id}' in .req/config.toml"
+            )));
+        }
+        let requirements = self.local_requirement_map();
+        let baseline = crate::upstream::current_baseline(&self.base, &self.config)?;
+        let local = crate::downstream::LocalNode {
+            ns,
+            requirements: &requirements,
+            baseline: &baseline,
+        };
+        specs
+            .iter()
+            .filter(|s| id.is_none_or(|i| s.id == i))
+            .map(|s| crate::downstream::collect(&self.base, s, &local))
+            .collect()
+    }
+
+    /// Coverage across levels of every local requirement (LLR-0046).
+    // REQ: LLR-0046
+    pub fn deep_coverage(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, req_lib::DeepCoverage>> {
+        let graph = self.graph()?;
+        let recorded = crate::downstream::recorded_deep(&self.collected()?);
+        Ok(crate::downstream::deep_coverage(&graph, &recorded))
+    }
+
+    /// Top-level requirements (no local parent) covered across levels;
+    /// `None` without collected downstreams (LLR-0046).
+    // REQ: LLR-0046
+    pub fn deep_summary(&self) -> Result<Option<DeepSummary>> {
+        if self.collected()?.is_empty() {
+            return Ok(None);
+        }
+        let graph = self.graph()?;
+        let deep = self.deep_coverage()?;
+        let roots: Vec<&String> = deep
+            .keys()
+            .filter(|id| {
+                graph.get_requirement(id).is_some_and(|r| {
+                    r.parents()
+                        .iter()
+                        .all(|p| req_lib::namespace::split_namespace(p).0.is_some())
+                })
+            })
+            .collect();
+        Ok(Some(DeepSummary {
+            top_level: roots.len(),
+            covered: roots.iter().filter(|id| deep[id.as_str()].covered).count(),
+            downstream: self.collected()?.into_iter().map(|c| c.id).collect(),
+        }))
     }
 
     /// The local requirement files, without the pulled baselines below
@@ -613,22 +703,45 @@ impl ReqEngine {
             .collect();
         upstream.sort_by(|a, b| a.id.cmp(&b.id));
 
-        // Downstream bundles: referenced by the hash of their file.
-        let mut downstream = Vec::new();
-        for spec in self.config.downstreams()? {
-            let (bundle, hash) = crate::bundle::read_bundle(&self.base.join(&spec.bundle))?;
-            if bundle.project_id != spec.id {
-                return Err(Error::Config(format!(
-                    "downstream '{}': bundle {} is for project_id \"{}\"",
-                    spec.id, spec.bundle, bundle.project_id
-                )));
-            }
-            downstream.push(BundleDownstream {
-                id: spec.id.clone(),
-                bundle: hash,
-                commit: bundle.commit,
-            });
+        // Downstream bundles: the collected copies, referenced by hash (LLR-0046).
+        let configured = self.config.downstreams()?;
+        let dlock = crate::downstream::read_lock(&self.base)?;
+        if let Some(missing) = configured
+            .iter()
+            .find(|c| !dlock.downstream.iter().any(|d| d.id == c.id))
+        {
+            return Err(Error::Config(format!(
+                "downstream '{}' is configured but not collected (run `req collect`)",
+                missing.id
+            )));
         }
+        let requirements_by_id = self.local_requirement_map();
+        let baseline = crate::upstream::current_baseline(&self.base, &self.config)?;
+        let local = crate::downstream::LocalNode {
+            ns: &ns,
+            requirements: &requirements_by_id,
+            baseline: &baseline,
+        };
+        let broken: Vec<String> = crate::downstream::verify(&self.base, configured, &local)
+            .into_iter()
+            .filter(|(sev, _)| *sev == crate::trace::Severity::Error)
+            .map(|(_, msg)| msg)
+            .collect();
+        if !broken.is_empty() {
+            return Err(Error::Config(format!(
+                "collected downstream bundles are not consistent (run `req check`): {}",
+                broken.join("; ")
+            )));
+        }
+        let mut downstream: Vec<BundleDownstream> = dlock
+            .downstream
+            .iter()
+            .map(|d| BundleDownstream {
+                id: d.id.clone(),
+                bundle: d.hash.clone(),
+                commit: d.commit.clone(),
+            })
+            .collect();
         downstream.sort_by(|a, b| a.id.cmp(&b.id));
 
         // Evidence files: referenced, not evaluated.
@@ -664,6 +777,11 @@ impl ReqEngine {
 
         self.scan(None, true)?;
         let graph = self.graph()?;
+        let deep = crate::downstream::deep_coverage(
+            &graph,
+            &crate::downstream::recorded_deep(&self.collected()?),
+        );
+        let qualify = |id: &str| req_lib::namespace::qualify_id(id, Some(&ns));
         let rel = |p: &Path| normalize_path(p, &self.base).to_string_lossy().into_owned();
         let mut requirements: Vec<BundleRequirement> = local_requirements(&graph)
             .into_iter()
@@ -709,6 +827,17 @@ impl ReqEngine {
                     parents,
                     code_refs,
                     verified_in,
+                    deep: deep.get(&req.id).map(|d| req_lib::DeepCoverage {
+                        covered: d.covered,
+                        missing: d
+                            .missing
+                            .iter()
+                            .map(|m| req_lib::MissingPath {
+                                path: m.path.iter().map(|p| qualify(p)).collect(),
+                                reason: m.reason,
+                            })
+                            .collect(),
+                    }),
                 }
             })
             .collect();
@@ -760,7 +889,41 @@ impl ReqEngine {
     /// Find all traceability gaps (structural only — no import staleness).
     pub fn gaps(&self) -> Result<TraceGaps> {
         let graph = self.graph()?;
-        Ok(graph.find_gaps())
+        let mut gaps = graph.find_gaps();
+        // REQ: LLR-0046
+        let collected = self.collected()?;
+        if let (Some(ns), false) = (self.namespace(), collected.is_empty()) {
+            let deep = crate::downstream::deep_coverage(
+                &graph,
+                &crate::downstream::recorded_deep(&collected),
+            );
+            for (id, d) in &deep {
+                let top = graph.get_requirement(id).is_some_and(|r| {
+                    r.parents()
+                        .iter()
+                        .all(|p| req_lib::namespace::split_namespace(p).0.is_some())
+                });
+                if top {
+                    gaps.not_covered.extend(d.missing.iter().cloned());
+                }
+            }
+            gaps.not_covered.sort();
+            let requirements = self.local_requirement_map();
+            let local = crate::downstream::LocalNode {
+                ns,
+                requirements: &requirements,
+                baseline: "",
+            };
+            for c in &collected {
+                gaps.outdated_link.extend(
+                    crate::downstream::outdated_links(&c.bundle, &local)
+                        .into_iter()
+                        .map(|(child, parent)| crate::trace::OutdatedLink { child, parent }),
+                );
+            }
+            gaps.outdated_link.sort();
+        }
+        Ok(gaps)
     }
 
     /// Find all traceability gaps including import staleness flags.
@@ -797,6 +960,27 @@ impl ReqEngine {
                 message,
                 requirement_id: None,
             });
+        }
+        // REQ: LLR-0046
+        if let Some(ns) = self.namespace() {
+            let configured = self.config.downstreams()?;
+            if !configured.is_empty() || crate::downstream::lock_path(&self.base).exists() {
+                let requirements = self.local_requirement_map();
+                let baseline = crate::upstream::current_baseline(&self.base, &self.config)?;
+                let local = crate::downstream::LocalNode {
+                    ns,
+                    requirements: &requirements,
+                    baseline: &baseline,
+                };
+                for (severity, message) in crate::downstream::verify(&self.base, configured, &local)
+                {
+                    issues.push(ValidationIssue {
+                        severity,
+                        message,
+                        requirement_id: None,
+                    });
+                }
+            }
         }
         issues.sort_by(|a, b| {
             a.requirement_id
@@ -1420,6 +1604,26 @@ fn sha256_file(path: &Path) -> Result<String> {
 fn normalize_path(path: &Path, base: &Path) -> PathBuf {
     let rel = path.strip_prefix(base).unwrap_or(path);
     PathBuf::from(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// Coverage across levels of the top-level requirements (LLR-0046).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeepSummary {
+    /// Local requirements without a local parent.
+    pub top_level: usize,
+    /// Of those, covered across all levels.
+    pub covered: usize,
+    /// Collected downstream namespaces.
+    pub downstream: Vec<String>,
+}
+
+/// `req coverage` output with collected downstreams: the local figures
+/// followed by `across_levels` (LLR-0046).
+#[derive(Debug, serde::Serialize)]
+pub struct CoverageAcrossLevels<'a> {
+    #[serde(flatten)]
+    pub coverage: &'a Coverage,
+    pub across_levels: &'a DeepSummary,
 }
 
 /// Result of a `remove_requirement` operation

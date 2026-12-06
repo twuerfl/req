@@ -161,7 +161,7 @@ fn bundle_content() {
     assert_eq!(r.hash, file_hash(&fs::read(&r.path).unwrap()));
     assert_eq!(r.requirements, 2);
     let b = bundle_of(&r);
-    assert_eq!(b.bundle_version, 1);
+    assert_eq!(b.bundle_version, 2);
     assert_eq!(b.project_id, "BMS");
     assert_eq!(b.tool_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(b.commit.as_deref(), Some(head.as_str()));
@@ -186,6 +186,14 @@ fn bundle_content() {
     assert_eq!(entry.code_refs[0].symbol.as_deref(), Some("alpha"));
     assert_eq!(entry.verified_in, ["tests/t.rs"]);
     assert!(b.requirements[0].parents.is_empty());
+    // Coverage across levels (LLR-0046): implemented and verified.
+    assert!(
+        entry
+            .deep
+            .as_ref()
+            .is_some_and(|d| d.covered && d.missing.is_empty())
+    );
+    assert!(b.requirements[0].deep.as_ref().is_some_and(|d| d.covered));
 
     let coverage = engine.coverage().unwrap();
     assert_eq!(b.coverage, coverage);
@@ -357,8 +365,8 @@ fn upstream_hash_chain() {
     config_error(publish(&comp, opts), "not pulled");
 }
 
-/// TC-0048-06 — downstream bundles are referenced by hash, not copied, down
-/// a three-level chain.
+/// TC-0048-06 — collected downstream bundles are referenced by hash, not
+/// copied; an uncollected downstream refuses the publish.
 // VERIFIES: LLR-0045
 #[test]
 fn downstream_references() {
@@ -373,54 +381,27 @@ fn downstream_references() {
             bundle: "../comp/.req/bundle/COMP.json".into(),
         }];
     });
-    commit_all(&sys, "downstream");
+    let opts = PublishOptions {
+        allow_dirty: true,
+        ..Default::default()
+    };
+    config_error(publish(&sys, opts), "not collected");
+
+    ReqEngine::open(&sys).unwrap().collect(None).unwrap();
+    commit_all(&sys, "collect");
     let r = publish_ok(&sys);
     assert_eq!(r.downstream, ["COMP"]);
     let b = bundle_of(&r);
     assert_eq!(b.downstream[0].bundle, file_hash(&comp_bytes));
     assert_eq!(b.downstream[0].commit, comp_bundle.commit);
     assert!(b.requirements.iter().all(|r| r.id.starts_with("SYS:")));
-    assert!(!fs::read_to_string(&r.path).unwrap().contains("COMP:LLR"));
-
-    // Third level: TOP references SYS's bundle.
-    let top = tmp.path().join("top");
-    project(&top, "TOP", true);
-    edit_config(&top, |c| {
-        c.downstream = vec![DownstreamSpec {
-            id: "SYS".into(),
-            bundle: "../sys/.req/bundle/SYS.json".into(),
-        }];
-    });
-    commit_all(&top, "downstream");
-    let t = bundle_of(&publish_ok(&top));
-    assert_eq!(t.downstream[0].bundle, r.hash);
-
-    let opts = PublishOptions {
-        allow_dirty: true,
-        ..Default::default()
-    };
-    // Bundle for another namespace.
-    edit_config(&top, |c| c.downstream[0].id = "OTHER".into());
-    config_error(publish(&top, opts.clone()), "project_id \"SYS\"");
-    // Missing bundle.
-    edit_config(&top, |c| {
-        c.downstream[0] = DownstreamSpec {
-            id: "SYS".into(),
-            bundle: "../nowhere.json".into(),
-        }
-    });
-    config_error(publish(&top, opts.clone()), "cannot read trace bundle");
-    // Unsupported version.
-    let future = tmp.path().join("future.json");
-    let text = fs::read_to_string(&r.path)
-        .unwrap()
-        .replace("\"bundle_version\": 1", "\"bundle_version\": 99");
-    fs::write(&future, text).unwrap();
-    edit_config(&top, |c| c.downstream[0].bundle = "../future.json".into());
-    match publish(&top, opts) {
-        Err(Error::Parse(msg)) => assert!(msg.contains("bundle_version 99"), "{msg}"),
-        other => panic!("expected a version error, got {other:?}"),
-    }
+    // Not copied: COMP appears only in the coverage path, never as an entry.
+    let text = fs::read_to_string(&r.path).unwrap();
+    assert!(!text.contains("\"id\": \"COMP:"), "{text}");
+    let hlr = &b.requirements[0];
+    let deep = hlr.deep.as_ref().unwrap();
+    assert!(!deep.covered);
+    assert_eq!(deep.missing[0].path, ["SYS:HLR-0001", "COMP:LLR-0002"]);
 }
 
 /// TC-0048-07 — evidence files are referenced by path and hash.

@@ -102,6 +102,7 @@ req gaps
 | `confirm <ID>\|--all` | Re-confirm parent links after a parent changed (clears suspect links) |
 | `pull [ID]` | Pull upstream baselines into `requirements/external/` (experimental) |
 | `publish` | Write the trace bundle for the level above (experimental) |
+| `collect [ID]` | Collect downstream trace bundles (experimental) |
 | `migrate` | Upgrade requirement files to the current schema version |
 | `check-provenance` | Validate that all requirements have `tool_version` provenance |
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
@@ -149,7 +150,7 @@ Context Protocol (stdio transport). Configure it in `.mcp.json`:
 Available MCP tools: `req_init`, `req_scan`, `req_list`, `req_create_requirement`,
 `req_remove`, `req_import`, `req_import_ai`, `req_export`, `req_trace`, `req_impact`,
 `req_coverage`, `req_gaps`, `req_check`, `req_check_provenance`, `req_diff`,
-`req_confirm`, `req_migrate`, `req_pull`, `req_publish` and the `req_audit_*` tools
+`req_confirm`, `req_migrate`, `req_pull`, `req_publish`, `req_collect` and the `req_audit_*` tools
 (`triviality`, `criteria`, `mutation`, `coverage`, `export_context`, `independence`).
 
 ---
@@ -318,6 +319,33 @@ commit that changed anything other than the bundle file, so the bundle can be
 committed and stays current. `req publish` refuses uncommitted changes unless
 `--allow-dirty` is given, and refuses an upstream baseline that does not match
 `.req/upstream.lock`. A bundle is referenced by the BLAKE3 hash of its file.
+
+## Collecting Downstream Bundles (experimental)
+
+The level above runs `req collect`: it checks each `[[downstream]]` bundle and
+copies it byte for byte to `.req/downstream/<ID>.json`, recording its hash in
+`.req/downstream.lock`. Commit both — accepting new evidence is a reviewed
+change, and `req publish` references the collected copies.
+
+A bundle is rejected if it is for another `project_id`, does not trace to this
+project, or names a local parent that does not exist. A bundle built against
+an older baseline of this project is reported, and so is every downstream
+requirement that refines an outdated version of its parent:
+
+```bash
+req collect                        # all downstreams, or `req collect CELL`
+req check --fail-on outdated       # fail while downstream links are outdated
+req coverage                       # adds "Across levels"
+req gaps                           # lists the paths that are not covered
+```
+
+A requirement counts as covered across levels only if every refinement path
+down to the leaves is implemented and verified. Each bundle records this per
+requirement, so every level aggregates the levels below it and needs only the
+bundles of its direct downstreams. `req gaps` shows the missing path, e.g.
+`HLR-0001 → SYS:LLR-0001 → SUB:LLR-0001 → COMP:LLR-0001: not verified`, and
+`req trace` lists collected requirements as children of their local parents.
+A local requirement refined downstream needs no local code.
 
 ## Suspect Links
 
