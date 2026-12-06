@@ -161,7 +161,7 @@ fn bundle_content() {
     assert_eq!(r.hash, file_hash(&fs::read(&r.path).unwrap()));
     assert_eq!(r.requirements, 2);
     let b = bundle_of(&r);
-    assert_eq!(b.bundle_version, 2);
+    assert_eq!(b.bundle_version, req_lib::BUNDLE_VERSION);
     assert_eq!(b.project_id, "BMS");
     assert_eq!(b.tool_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(b.commit.as_deref(), Some(head.as_str()));

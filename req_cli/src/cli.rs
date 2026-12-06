@@ -46,6 +46,26 @@ pub enum FailOn {
     ApprovalWithCode,
     /// A collected downstream requirement refines an outdated local parent
     Outdated,
+    /// The bundle records a change without independent approval
+    Unapproved,
+}
+
+/// Git host for approval evidence (LLR-0047).
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostArg {
+    /// GitHub, via `gh api`
+    Github,
+    /// GitLab, via `glab api`
+    Gitlab,
+}
+
+impl HostArg {
+    fn host(self) -> req_host::Host {
+        match self {
+            HostArg::Github => req_host::Host::GitHub,
+            HostArg::Gitlab => req_host::Host::GitLab,
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -244,6 +264,28 @@ pub enum Commands {
         /// Publish despite uncommitted changes (recorded in the bundle)
         #[arg(long)]
         allow_dirty: bool,
+        /// Add approval evidence from this Git host (uses `gh` / `glab`)
+        #[arg(long, value_name = "HOST")]
+        approvals: Option<HostArg>,
+        /// Repository on the host (default: from the `origin` remote)
+        #[arg(long, requires = "approvals")]
+        repo: Option<String>,
+        /// Start of the approval range (default: the bundle committed at HEAD)
+        #[arg(long, requires = "approvals")]
+        since: Option<String>,
+    },
+
+    /// Show the approvals of the changes since the last bundle (experimental)
+    Approvals {
+        /// Git host (uses `gh` / `glab`)
+        #[arg(long, value_name = "HOST")]
+        host: HostArg,
+        /// Repository on the host (default: from the `origin` remote)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Start of the range (default: the bundle committed at HEAD)
+        #[arg(long)]
+        since: Option<String>,
     },
 }
 
@@ -377,7 +419,19 @@ impl Cli {
                 output,
                 evidence,
                 allow_dirty,
-            } => self.cmd_publish(&base, output.clone(), evidence.clone(), *allow_dirty),
+                approvals,
+                repo,
+                since,
+            } => self.cmd_publish(
+                &base,
+                output.clone(),
+                evidence.clone(),
+                *allow_dirty,
+                approvals.map(|h| (h, repo.clone(), since.clone())),
+            ),
+            Commands::Approvals { host, repo, since } => {
+                self.cmd_approvals(&base, *host, repo.clone(), since.as_deref())
+            }
         };
 
         match result {
@@ -535,12 +589,24 @@ impl Cli {
         output: Option<PathBuf>,
         evidence: Vec<PathBuf>,
         allow_dirty: bool,
+        approvals: Option<(HostArg, Option<String>, Option<String>)>,
     ) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let approvals = match approvals {
+            None => None,
+            Some((host, repo, since)) => Some(self.fetch_approvals(
+                &engine,
+                host,
+                repo,
+                since.as_deref(),
+                output.as_deref(),
+            )?),
+        };
         let r = engine.publish(&req_engine::bundle::PublishOptions {
             output,
             evidence,
             allow_dirty,
+            approvals,
         })?;
         if self.format == "json" {
             println!("{}", serde_json::to_string_pretty(&r)?);
@@ -571,6 +637,85 @@ impl Cli {
         println!("  upstream:   {}", list(&r.upstream));
         println!("  downstream: {}", list(&r.downstream));
         println!("  evidence:   {} file(s)", r.evidence);
+        for f in &r.approval_findings {
+            println!("  {} {f}", "!".yellow());
+        }
+        for w in &r.warnings {
+            println!("  {} {w}", "!".yellow());
+        }
+        Ok(())
+    }
+
+    /// Range from the engine (local Git), data from the host (LLR-0047).
+    fn fetch_approvals(
+        &self,
+        engine: &ReqEngine,
+        host: HostArg,
+        repo: Option<String>,
+        since: Option<&str>,
+        output: Option<&std::path::Path>,
+    ) -> anyhow::Result<req_engine::bundle::ApprovalInput> {
+        let range = engine.approval_range(since, output)?;
+        let repository = match repo {
+            Some(r) => r,
+            None => req_host::detect_repository(&engine.base).ok_or_else(|| {
+                anyhow::anyhow!("cannot determine the repository from `origin`; use --repo")
+            })?,
+        };
+        let host = host.host();
+        let changes = req_host::fetch(&req_host::CliApi::new(host), host, &repository, &range)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(req_engine::bundle::ApprovalInput {
+            host: host.as_str().to_string(),
+            repository,
+            range,
+            changes,
+        })
+    }
+
+    fn cmd_approvals(
+        &self,
+        base: &std::path::Path,
+        host: HostArg,
+        repo: Option<String>,
+        since: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let input = self.fetch_approvals(&engine, host, repo, since, None)?;
+        let evidence = req_engine::approvals::evidence(
+            &input.host,
+            &input.repository,
+            &input.range,
+            &input.changes,
+        )?;
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&evidence)?);
+            return Ok(());
+        }
+        println!(
+            "Approvals {} ({} change(s))",
+            evidence.repository,
+            evidence.changes.len()
+        );
+        for c in &evidence.changes {
+            let findings: Vec<&str> = c.findings.iter().map(|f| f.as_str()).collect();
+            println!(
+                "  {} {:<6} {:<12} approved by {:<20} {}",
+                req_engine::approvals::short(&c.commit),
+                c.change.as_deref().unwrap_or("-"),
+                c.author.as_deref().unwrap_or("-"),
+                if c.approvers.is_empty() {
+                    "-".to_string()
+                } else {
+                    c.approvers.join(", ")
+                },
+                if findings.is_empty() {
+                    "✓".green().to_string()
+                } else {
+                    format!("! {}", findings.join(", ")).yellow().to_string()
+                }
+            );
+        }
         Ok(())
     }
 
@@ -1011,6 +1156,13 @@ impl Cli {
             let suspect = engine.gaps()?.suspect;
             if !suspect.is_empty() {
                 violations.push(format!("suspect links: {}", suspect.join(", ")));
+            }
+        }
+        // REQ: LLR-0047
+        if fail_on.contains(&FailOn::Unapproved) {
+            let findings = engine.approval_findings()?;
+            if !findings.is_empty() {
+                violations.push(format!("unapproved changes: {}", findings.join("; ")));
             }
         }
         // REQ: LLR-0046

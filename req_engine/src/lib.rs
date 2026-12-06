@@ -31,6 +31,7 @@
 // REQ: LLR-0022
 pub mod adapter;
 pub mod ai_import;
+pub mod approvals;
 pub mod audit;
 pub mod bundle;
 pub mod cache;
@@ -52,8 +53,9 @@ pub use trace::{ImpactResult, OutdatedLink, Severity, TraceGaps, ValidationIssue
 
 // Re-export req_lib types so dependents need only one import
 pub use req_lib::{
-    AiExport, AuditBundle, CodeRef, Coverage, CriteriaReport, DeepCoverage, FindingSeverity,
+    AiExport, ApprovalEvidence, ApprovalFinding, ApprovalRange, ApprovedChange, AuditBundle,
+    CodeRef, Coverage, CriteriaReport, DeepCoverage, FindingSeverity, HostChange,
     IndependenceResult, KindDef, KindRole, KindSet, KindSpec, KindSpecRole, LineCoverageScore,
-    Link, LinkType, MissingPath, MissingReason, MutationReport, Requirement, RequirementStatus,
-    RequirementType, SCHEMA_VERSION, TraceBundle, TrivialityReport,
+    Link, LinkType, MissingPath, MissingReason, MutationReport, RangeCommit, Requirement,
+    RequirementStatus, RequirementType, Review, SCHEMA_VERSION, TraceBundle, TrivialityReport,
 };

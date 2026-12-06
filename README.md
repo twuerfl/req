@@ -25,7 +25,8 @@ Requirements are treated as code: versioned, diffable, and mergeable.
   Strict mode (`--strict`) exits non-zero on any warning for CI enforcement.
 - **ReqIF Interoperability** — Import/export for DOORS and Polarion via the ReqIF adapter.
 - **Modular Qualified Architecture** — `req_lib` (qualified kernel) / `req_engine`
-  (qualified business logic) / `req_cli` / `req_mcp` separation minimises certification scope.
+  (qualified business logic) / `req_cli` / `req_mcp` / `req_host` (Git host adapters,
+  the only network access) separation minimises certification scope.
 - **Single Binary** — Written in Rust. Fast, offline-capable, no runtime dependencies.
 
 ---
@@ -103,6 +104,7 @@ req gaps
 | `pull [ID]` | Pull upstream baselines into `requirements/external/` (experimental) |
 | `publish` | Write the trace bundle for the level above (experimental) |
 | `collect [ID]` | Collect downstream trace bundles (experimental) |
+| `approvals --host github\|gitlab` | Show approvals of the changes since the last bundle (experimental) |
 | `migrate` | Upgrade requirement files to the current schema version |
 | `check-provenance` | Validate that all requirements have `tool_version` provenance |
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
@@ -346,6 +348,64 @@ bundles of its direct downstreams. `req gaps` shows the missing path, e.g.
 `HLR-0001 → SYS:LLR-0001 → SUB:LLR-0001 → COMP:LLR-0001: not verified`, and
 `req trace` lists collected requirements as children of their local parents.
 A local requirement refined downstream needs no local code.
+
+## Approval Evidence (experimental)
+
+Approvals live in the Git host's database, not in Git. `req publish` can copy
+them into the bundle for the changes since the previous bundle:
+
+```bash
+req approvals --host github                # show: request, author, approvers, findings
+req publish --approvals github             # record them in the bundle
+req publish --approvals gitlab --since v1.2 --repo group/project
+req check --fail-on unapproved             # fail on findings in the committed bundle
+```
+
+The range runs from the commit of the bundle committed at `HEAD` (or
+`--since`) to the bundle's commit along `--first-parent`, so each merged pull
+or merge request is one entry; commits that only add the bundle are skipped.
+Per change the bundle records commit, request, title, author, approvers,
+`merged_by` and `merged_at`, and these findings:
+
+| Finding | Meaning |
+| --- | --- |
+| `no_review` | committed without a merged pull/merge request (direct push) |
+| `not_approved` | merged without approval |
+| `self_approved` | approved only by its author |
+
+The data is fetched by `req_host` through `gh api` or `glab api`, which handle
+authentication (`GH_TOKEN` / `GITLAB_TOKEN`); the qualified core never accesses
+the network, and the MCP server does not offer this command. Run it on the
+main branch after merging, e.g. in GitHub Actions:
+
+```yaml
+- run: req publish --approvals github
+  env:
+    GH_TOKEN: ${{ github.token }}
+```
+
+### Recommended Host Settings
+
+`req` reports what the host allowed; the host must enforce the rules:
+
+- **Protected branches** — no direct pushes or force pushes to the main
+  branch; changes only through pull/merge requests with the CI checks
+  (including `req check --fail-on suspect`) required to pass.
+- **Approval rules** — at least one approval; dismiss (GitHub) or remove
+  (GitLab) approvals when new commits are pushed; on GitLab enable *Prevent
+  approval by author* and *Prevent approvals by users who add commits*.
+- **CODEOWNERS** — require code-owner review and assign the requirement
+  levels to their owners, e.g.
+
+  ```text
+  /requirements/hlr/   @org/system-engineers
+  /requirements/llr/   @org/software-leads
+  /.req/               @org/requirements-admins
+  ```
+
+- **Merge commit template (GitLab)** — keep the approvers in Git history as
+  well, e.g. `%{title}` … `Approved-by: %{approved_by}` … `Merge request:
+  %{reference}`.
 
 ## Suspect Links
 

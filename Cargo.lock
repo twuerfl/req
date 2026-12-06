@@ -1131,6 +1131,7 @@ dependencies = [
  "chrono",
  "req_cli",
  "req_engine",
+ "req_host",
  "req_lib",
  "req_mcp",
  "rmcp",
@@ -1148,6 +1149,7 @@ dependencies = [
  "colored",
  "indicatif",
  "req_engine",
+ "req_host",
  "serde_json",
  "serde_yaml",
 ]
@@ -1170,6 +1172,14 @@ dependencies = [
  "thiserror",
  "toml",
  "walkdir",
+]
+
+[[package]]
+name = "req_host"
+version = "0.1.0"
+dependencies = [
+ "req_engine",
+ "serde_json",
 ]
 
 [[package]]

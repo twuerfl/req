@@ -351,6 +351,8 @@ impl ReqServer {
                 output: input.output.as_deref().map(|p| e.base.join(p)),
                 evidence: input.evidence.iter().map(|p| e.base.join(p)).collect(),
                 allow_dirty: input.allow_dirty,
+                // Approval evidence needs network access; not offered via MCP.
+                approvals: None,
             };
             e.publish(&opts)
         })?;

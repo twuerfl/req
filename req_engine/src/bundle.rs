@@ -108,6 +108,22 @@ pub struct PublishOptions {
     pub evidence: Vec<PathBuf>,
     /// Publish despite uncommitted changes (recorded as `dirty`).
     pub allow_dirty: bool,
+    /// Approval data fetched by a host adapter (LLR-0047).
+    pub approvals: Option<ApprovalInput>,
+}
+
+/// Approval data for `req publish` (LLR-0047): the range from
+/// [`crate::ReqEngine::approval_range`] and what the host reported for it.
+#[derive(Debug, Clone)]
+pub struct ApprovalInput {
+    /// Host kind (`github`, `gitlab`).
+    pub host: String,
+    /// Repository path on the host.
+    pub repository: String,
+    /// The commit range.
+    pub range: req_lib::ApprovalRange,
+    /// One entry per commit of the range.
+    pub changes: Vec<req_lib::HostChange>,
 }
 
 /// Outcome of `req publish`.
@@ -133,4 +149,10 @@ pub struct PublishResult {
     pub downstream: Vec<String>,
     /// Number of evidence files.
     pub evidence: usize,
+    /// Approval findings (LLR-0047), one line each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub approval_findings: Vec<String>,
+    /// Further remarks, e.g. a gap before the approval range.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }

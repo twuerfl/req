@@ -775,6 +775,61 @@ impl ReqEngine {
             ));
         }
 
+        // Approval evidence (LLR-0047): exactly the range up to this commit.
+        let mut warnings = Vec::new();
+        let approvals = match &opts.approvals {
+            None => None,
+            Some(input) => {
+                let Some(commit) = &commit else {
+                    return Err(Error::Git(
+                        "approval evidence needs a Git repository".to_string(),
+                    ));
+                };
+                if input.range.to != *commit {
+                    return Err(Error::Config(format!(
+                        "approval range ends at {}, but the bundle is for {}",
+                        crate::approvals::short(&input.range.to),
+                        crate::approvals::short(commit)
+                    )));
+                }
+                let expected = crate::approvals::range(
+                    &self.base,
+                    input.range.from.as_deref(),
+                    commit,
+                    relative_to(&self.base, &output).as_deref(),
+                )?;
+                if expected.commits != input.range.commits {
+                    return Err(Error::Config(
+                        "approval range does not match the first-parent history".to_string(),
+                    ));
+                }
+                let previous = crate::approvals::previous_bundle_commit(
+                    &self.base,
+                    &relative_to(&self.base, &output).unwrap_or_default(),
+                );
+                if previous.is_some() && previous != input.range.from {
+                    warnings.push(format!(
+                        "approval range starts at {}, the previous bundle is for {}",
+                        input
+                            .range
+                            .from
+                            .as_deref()
+                            .map_or("the first commit", |f| { crate::approvals::short(f) }),
+                        previous
+                            .as_deref()
+                            .map(crate::approvals::short)
+                            .unwrap_or_default()
+                    ));
+                }
+                Some(crate::approvals::evidence(
+                    &input.host,
+                    &input.repository,
+                    &input.range,
+                    &input.changes,
+                )?)
+            }
+        };
+
         self.scan(None, true)?;
         let graph = self.graph()?;
         let deep = crate::downstream::deep_coverage(
@@ -855,6 +910,7 @@ impl ReqEngine {
             evidence,
             requirements,
             coverage: self.coverage()?,
+            approvals,
         };
         let content = crate::bundle::render(&bundle)?;
         let unchanged = std::fs::read(&output).is_ok_and(|old| old == content.as_bytes());
@@ -875,7 +931,66 @@ impl ReqEngine {
             upstream: bundle.upstream.iter().map(|u| u.id.clone()).collect(),
             downstream: bundle.downstream.iter().map(|d| d.id.clone()).collect(),
             evidence: bundle.evidence.len(),
+            approval_findings: bundle
+                .approvals
+                .as_ref()
+                .map(crate::approvals::finding_messages)
+                .unwrap_or_default(),
+            warnings,
         })
+    }
+
+    /// The commit range whose approvals `req publish --approvals` records
+    /// (LLR-0047): from `since` or the commit of the bundle committed at
+    /// `HEAD`, to the commit the bundle will record. Local Git only.
+    // REQ: LLR-0047
+    pub fn approval_range(
+        &self,
+        since: Option<&str>,
+        output: Option<&Path>,
+    ) -> Result<req_lib::ApprovalRange> {
+        let ns = self.namespace().ok_or_else(|| {
+            Error::Config("approval evidence needs a project_id in .req/config.toml".to_string())
+        })?;
+        let output = output
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| crate::bundle::default_path(&self.base, ns));
+        let rel = crate::bundle::relative_to(&self.base, &output);
+        let (commit, _) = crate::bundle::git_state(&self.base, rel.as_deref())?;
+        let commit = commit
+            .ok_or_else(|| Error::Git("approval evidence needs a Git repository".to_string()))?;
+        let from = match since {
+            Some(since) => Some(since.to_string()),
+            None => Some(
+                rel.as_deref()
+                    .and_then(|rel| crate::approvals::previous_bundle_commit(&self.base, rel))
+                    .ok_or_else(|| {
+                        Error::Config(
+                            "no bundle is committed at HEAD; give the start with --since <ref>"
+                                .to_string(),
+                        )
+                    })?,
+            ),
+        };
+        crate::approvals::range(&self.base, from.as_deref(), &commit, rel.as_deref())
+    }
+
+    /// Approval findings recorded in this project's bundle (LLR-0047); empty
+    /// without a readable bundle at the default path.
+    // REQ: LLR-0047
+    pub fn approval_findings(&self) -> Result<Vec<String>> {
+        let Some(ns) = self.namespace() else {
+            return Ok(Vec::new());
+        };
+        let path = crate::bundle::default_path(&self.base, ns);
+        if !path.is_file() {
+            return Ok(Vec::new());
+        }
+        Ok(crate::bundle::read_bundle(&path)
+            .ok()
+            .and_then(|(b, _)| b.approvals)
+            .map(|a| crate::approvals::finding_messages(&a))
+            .unwrap_or_default())
     }
 
     // ── Analysis ──────────────────────────────────────────────────────────────
@@ -957,6 +1072,14 @@ impl ReqEngine {
         ) {
             issues.push(ValidationIssue {
                 severity,
+                message,
+                requirement_id: None,
+            });
+        }
+        // REQ: LLR-0047
+        for message in self.approval_findings()? {
+            issues.push(ValidationIssue {
+                severity: crate::trace::Severity::Warning,
                 message,
                 requirement_id: None,
             });
