@@ -7,7 +7,6 @@
 //! "gpt-4o", "doors-export") for audit trails.
 
 use crate::Result;
-use crate::cache::Cache;
 use req_lib::{Requirement, RequirementStatus};
 use std::collections::HashSet;
 use std::path::Path;
@@ -77,111 +76,131 @@ pub fn load_suggestions(path: &Path) -> Result<AiSuggestions> {
     Ok(suggestions)
 }
 
-/// Import AI suggestions with safety guarantees.
+/// What a batch of suggestions is checked against (LLR-0012).
+pub struct ImportContext<'a> {
+    /// The project's requirement kinds.
+    pub kinds: &'a req_lib::KindSet,
+    /// Existing local requirements by canonical ID: the requirement files
+    /// together with the cache.
+    pub local: &'a std::collections::HashMap<String, Requirement>,
+    /// Pulled upstream requirements (`<NS>:<ID>`, LLR-0044).
+    pub external: &'a [Requirement],
+}
+
+/// Check a batch of AI suggestions and plan the requirements to create.
 ///
-/// Safety rules enforced here (not in the CLI):
-/// - All imported requirements are forced to `status: draft`
-/// - Duplicate IDs are rejected
-/// - LLR without a parent is rejected
-/// - Parent must exist in cache
-pub fn import_suggestions(
+/// Pure: reads only `ctx`, writes nothing. Safety rules enforced here:
+/// - every planned requirement is `draft`;
+/// - IDs are unique against `ctx` and within the batch (provided IDs are
+///   rejected if used, generated IDs skip every used ID);
+/// - a given parent exists locally, upstream or earlier in the batch, kinds
+///   that require a parent have one, and project-defined kinds only accept
+///   parents of permitted kinds.
+// REQ: LLR-0012
+pub fn plan_import(
     suggestions: AiSuggestions,
-    cache: &Cache,
-    options: &ImportOptions,
-) -> Result<ImportResult> {
+    ctx: &ImportContext,
+    provenance: Option<&str>,
+) -> ImportResult {
     let mut result = ImportResult::default();
-
-    let existing_ids: HashSet<String> = cache.get_all_ids()?.into_iter().collect();
-
-    // Derive provenance from options or from the suggestions source field
-    let provenance = options
-        .provenance
-        .as_deref()
-        .or(suggestions.source.as_deref());
+    let mut taken: HashSet<String> = ctx.local.keys().cloned().collect();
+    // Kinds of the requirements a suggestion may name as parent.
+    let mut parent_kinds: std::collections::HashMap<String, req_lib::RequirementType> = ctx
+        .local
+        .values()
+        .chain(ctx.external)
+        .map(|r| (r.id.clone(), r.req_type))
+        .collect();
+    let provenance = provenance.or(suggestions.source.as_deref());
 
     for suggestion in suggestions.suggestions {
-        let req_type = match cache.kinds().parse(&suggestion.req_type) {
-            Some(t) => t,
-            None => {
-                result.errors.push(format!(
-                    "Invalid type '{}' for '{}'",
-                    suggestion.req_type, suggestion.title
-                ));
-                continue;
-            }
+        let Some(req_type) = ctx.kinds.parse(&suggestion.req_type) else {
+            result.errors.push(format!(
+                "Invalid type '{}' for '{}'",
+                suggestion.req_type, suggestion.title
+            ));
+            continue;
         };
 
         let id = match &suggestion.id {
-            Some(provided_id) => {
-                if !is_valid_id_format(cache.kinds(), provided_id) {
+            Some(provided) => {
+                if !is_valid_id_format(ctx.kinds, provided)
+                    || ctx.kinds.parse_id(provided).map(|(t, _)| t) != Some(req_type)
+                {
                     result
                         .errors
-                        .push(format!("Invalid ID format: '{}'", provided_id));
+                        .push(format!("Invalid ID format: '{}'", provided));
                     continue;
                 }
-                if existing_ids.contains(provided_id) {
+                if taken.contains(provided) {
                     result
                         .skipped
-                        .push((provided_id.clone(), "ID already exists".to_string()));
+                        .push((provided.clone(), "ID already exists".to_string()));
                     continue;
                 }
-                provided_id.clone()
+                provided.clone()
             }
             None => {
-                let ids: Vec<String> = existing_ids.iter().cloned().collect();
+                let ids: Vec<String> = taken.iter().cloned().collect();
                 Requirement::generate_id(req_type, &ids)
             }
         };
 
-        if req_type.def().requires_parent() {
-            match &suggestion.parent {
-                Some(parent_id) => {
-                    if !cache.requirement_exists(parent_id)? {
-                        result.errors.push(format!(
-                            "Parent '{}' not found for '{}'",
-                            parent_id, suggestion.title
-                        ));
-                        continue;
-                    }
-                }
-                None => {
-                    result.skipped.push((
-                        id.clone(),
-                        "LLR without parent — specify parent HLR".to_string(),
+        let def = req_type.def();
+        match &suggestion.parent {
+            Some(parent) => {
+                let Some(parent_type) = parent_kinds.get(parent) else {
+                    result.errors.push(format!(
+                        "Parent '{}' not found for '{}'",
+                        parent, suggestion.title
+                    ));
+                    continue;
+                };
+                let local_parent = req_lib::namespace::split_namespace(parent).0.is_none();
+                if def.enforce_parent_kind
+                    && local_parent
+                    && !def.parents.contains(&parent_type.id_prefix())
+                {
+                    result.errors.push(format!(
+                        "Parent '{}' of '{}' has kind {}, permitted: {}",
+                        parent,
+                        suggestion.title,
+                        parent_type.id_prefix(),
+                        def.parents.join(", ")
                     ));
                     continue;
                 }
             }
+            None if def.requires_parent() => {
+                result.skipped.push((
+                    id.clone(),
+                    format!("{} without parent — specify a parent", def.prefix),
+                ));
+                continue;
+            }
+            None => {}
         }
 
         let mut req = Requirement::new(id.clone(), req_type, suggestion.title.clone());
         req.text = suggestion.text.clone();
         req.parent = suggestion.parent.clone();
         req.status = RequirementStatus::Draft; // ALWAYS draft — safety invariant
-
         req.attributes
             .insert("source".to_string(), "ai-suggestion".to_string());
-
         if let Some(p) = provenance {
             req.attributes
                 .insert("provenance".to_string(), p.to_string());
         }
-
         if let Some(ref rationale) = suggestion.rationale {
             req.attributes
                 .insert("ai_rationale".to_string(), rationale.clone());
         }
 
+        taken.insert(id.clone());
+        parent_kinds.insert(id, req_type);
         result.imported.push(req);
     }
-
-    if !options.dry_run {
-        for req in &result.imported {
-            cache.upsert_requirement(req)?;
-        }
-    }
-
-    Ok(result)
+    result
 }
 
 // REQ: LLR-0038
