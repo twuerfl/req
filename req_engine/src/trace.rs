@@ -211,14 +211,22 @@ impl TraceGraph {
             }
         }
 
-        for link in &self.links {
-            if link.link_type == LinkType::Verifies
-                && let Some(target_req) = self.requirements.get(&link.target)
-                && target_req.req_type.def().expects_code()
-            {
-                coverage.llr_tested += 1;
-            }
-        }
+        // Count each verified requirement once, however many tests verify it
+        // (same rule as the cache query).
+        let tested: BTreeSet<&str> = self
+            .links
+            .iter()
+            .filter(|link| {
+                link.link_type == LinkType::Verifies
+                    && !is_namespaced(&link.target)
+                    && self
+                        .requirements
+                        .get(&link.target)
+                        .is_some_and(|r| r.req_type.def().expects_code())
+            })
+            .map(|link| link.target.as_str())
+            .collect();
+        coverage.llr_tested = tested.len();
 
         coverage
     }

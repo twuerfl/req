@@ -1,13 +1,16 @@
 //! Integration tests for the code scanner.
 // REQ: TST-0002
 // VERIFIES: LLR-0002
-//!
-//! Test requirement: TST-0035
-//! VERIFIES: LLR-0002
 
 use req_engine::scanner::{CodeScanner, TagType, validate_req_id};
 use std::io::Write;
 use tempfile::NamedTempFile;
+
+/// Fixtures write tags as `REQ@ …` so that scanning this repository does not
+/// count them as real references; the real separator is restored here.
+fn fixture(code: &str) -> String {
+    code.replace("@ ", ": ")
+}
 
 /// Test single-line REQ tags are parsed correctly
 /// Verifies: LLR-0002
@@ -15,21 +18,21 @@ use tempfile::NamedTempFile;
 fn test_scan_req_tags() {
     let scanner = CodeScanner::new();
     let code = r#"
-// REQ: LLR-0001
+// REQ@ LLR-0001
 void adc_init() {
     // implementation
 }
 
-/* REQ: LLR-0002, LLR-0003 */
+/* REQ@ LLR-0002, LLR-0003 */
 void motor_control() {
 }
 
-// VERIFIES: TST-0035
+// VERIFIES@ TST-0099
 void test_adc() {
 }
 "#;
     let mut temp_file = NamedTempFile::new().unwrap();
-    temp_file.write_all(code.as_bytes()).unwrap();
+    temp_file.write_all(fixture(code).as_bytes()).unwrap();
     temp_file.flush().unwrap();
 
     let tags = scanner.scan_file(temp_file.path()).unwrap();
@@ -49,7 +52,7 @@ void test_adc() {
     );
     assert!(
         tags.iter()
-            .any(|t| t.req_id == "TST-0035" && t.tag_type == TagType::Verifies)
+            .any(|t| t.req_id == "TST-0099" && t.tag_type == TagType::Verifies)
     );
 }
 
@@ -59,7 +62,7 @@ void test_adc() {
 fn test_validate_req_id() {
     assert!(validate_req_id("HLR-0001").is_ok());
     assert!(validate_req_id("LLR-0123").is_ok());
-    assert!(validate_req_id("TST-0035").is_ok());
+    assert!(validate_req_id("TST-0099").is_ok());
     assert!(validate_req_id("invalid").is_err());
     assert!(validate_req_id("XYZ-001").is_err());
 }
@@ -69,22 +72,22 @@ fn test_validate_req_id() {
 #[test]
 fn test_scan_block_tags() {
     let scanner = CodeScanner::new();
-    let code = r#"// BEGIN-REQ: LLR-0016
+    let code = r#"// BEGIN-REQ@ LLR-0016
 fn import_requirement() {
     // parse file
     // validate id
     // store in cache
 }
-// END-REQ: LLR-0016
+// END-REQ@ LLR-0016
 
-// BEGIN-REQ: LLR-0017
+// BEGIN-REQ@ LLR-0017
 fn export_requirement() {
     // generate output
 }
-// END-REQ: LLR-0017
+// END-REQ@ LLR-0017
 "#;
     let mut temp_file = NamedTempFile::new().unwrap();
-    temp_file.write_all(code.as_bytes()).unwrap();
+    temp_file.write_all(fixture(code).as_bytes()).unwrap();
     temp_file.flush().unwrap();
 
     let tags = scanner.scan_file(temp_file.path()).unwrap();
@@ -108,17 +111,17 @@ fn export_requirement() {
 fn test_mixed_tags() {
     let scanner = CodeScanner::new();
     let code = r#"
-// REQ: LLR-0001
+// REQ@ LLR-0001
 void single_line() {}
 
-// BEGIN-REQ: LLR-0002
+// BEGIN-REQ@ LLR-0002
 void block_impl() {
     // multiple lines
 }
-// END-REQ: LLR-0002
+// END-REQ@ LLR-0002
 "#;
     let mut temp_file = NamedTempFile::new().unwrap();
-    temp_file.write_all(code.as_bytes()).unwrap();
+    temp_file.write_all(fixture(code).as_bytes()).unwrap();
     temp_file.flush().unwrap();
 
     let tags = scanner.scan_file(temp_file.path()).unwrap();
@@ -143,13 +146,13 @@ void block_impl() {
 fn test_unclosed_block_tag() {
     let scanner = CodeScanner::new();
     let code = r#"
-// BEGIN-REQ: LLR-0001
+// BEGIN-REQ@ LLR-0001
 fn unclosed_function() {
     // no END-REQ
 }
 "#;
     let mut temp_file = NamedTempFile::new().unwrap();
-    temp_file.write_all(code.as_bytes()).unwrap();
+    temp_file.write_all(fixture(code).as_bytes()).unwrap();
     temp_file.flush().unwrap();
 
     let tags = scanner.scan_file(temp_file.path()).unwrap();
@@ -170,12 +173,12 @@ fn unclosed_function() {
 fn test_orphan_end_tag() {
     let scanner = CodeScanner::new();
     let code = r#"
-// END-REQ: LLR-0001
+// END-REQ@ LLR-0001
 fn some_function() {
 }
 "#;
     let mut temp_file = NamedTempFile::new().unwrap();
-    temp_file.write_all(code.as_bytes()).unwrap();
+    temp_file.write_all(fixture(code).as_bytes()).unwrap();
     temp_file.flush().unwrap();
 
     let tags = scanner.scan_file(temp_file.path()).unwrap();
@@ -190,7 +193,7 @@ fn some_function() {
 #[test]
 fn test_lookahead_skips_multiline_attribute() {
     let code = r#"impl S {
-    // REQ: LLR-0025
+    // REQ@ LLR-0025
     /// Doc comment.
     #[tool(
         description = "Parse a [report] and ] return scores."
@@ -204,7 +207,7 @@ fn test_lookahead_skips_multiline_attribute() {
 }
 "#;
     let mut file = NamedTempFile::with_suffix(".rs").unwrap();
-    file.write_all(code.as_bytes()).unwrap();
+    file.write_all(fixture(code).as_bytes()).unwrap();
     let tags = CodeScanner::new().scan_file(file.path()).unwrap();
     let tag = tags
         .iter()
