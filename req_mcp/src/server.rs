@@ -112,6 +112,17 @@ pub struct DiffInput {
     pub git_ref: String,
 }
 
+/// Input for `req_pull`
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct PullInput {
+    /// Upstream ID to pull (default: all configured upstreams)
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Pull even if the upstream has uncommitted changes
+    #[serde(default)]
+    pub allow_dirty: bool,
+}
+
 /// Input for `req_confirm`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ConfirmInput {
@@ -269,6 +280,21 @@ impl ReqServer {
     #[tool(description = "Validate all requirement links and return a list of errors and warnings")]
     pub fn req_check(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.validate())?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
+    }
+
+    /// Pull upstream baselines (LLR-0044, experimental).
+    #[tool(
+        description = "Pull the configured upstream baselines (local paths, no network) into requirements/external/ and update .req/upstream.lock"
+    )]
+    // REQ: LLR-0044
+    pub fn req_pull(
+        &self,
+        Parameters(input): Parameters<PullInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self.with_engine(|e| e.pull(input.id.as_deref(), input.allow_dirty))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))

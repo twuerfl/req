@@ -31,6 +31,20 @@ pub struct Config {
     /// LLR-0043); `None` keeps IDs unqualified everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Upstream nodes whose requirements `req pull` copies (LLR-0044,
+    /// experimental).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upstream: Vec<UpstreamSpec>,
+}
+
+/// One `[[upstream]]` entry of `.req/config.toml` (LLR-0044).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamSpec {
+    /// Namespace of the upstream; must equal the upstream's `project_id`.
+    pub id: String,
+    /// Local path of the upstream project (relative to the project root).
+    pub source: String,
 }
 
 fn default_source_dirs() -> Vec<String> {
@@ -55,6 +69,7 @@ impl Default for Config {
             default_adapter: "markdown".to_string(),
             kinds: Vec::new(),
             project_id: None,
+            upstream: Vec::new(),
         }
     }
 }
@@ -102,6 +117,33 @@ impl Config {
             ))),
             ns => Ok(ns),
         }
+    }
+
+    /// The validated `[[upstream]]` entries.
+    // REQ: LLR-0044
+    pub fn upstreams(&self) -> Result<&[UpstreamSpec]> {
+        let local = self.namespace()?;
+        let mut seen = std::collections::BTreeSet::new();
+        for up in &self.upstream {
+            let problem = if !req_lib::namespace::is_valid_namespace(&up.id) {
+                Some("is not a valid namespace")
+            } else if Some(up.id.as_str()) == local {
+                Some("equals the local project_id")
+            } else if !seen.insert(up.id.as_str()) {
+                Some("is declared twice")
+            } else if up.source.trim().is_empty() {
+                Some("has an empty source")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(Error::Config(format!(
+                    "invalid [[upstream]] '{}' in .req/config.toml: {problem}",
+                    up.id
+                )));
+            }
+        }
+        Ok(&self.upstream)
     }
 
     /// Get the requirements directory path

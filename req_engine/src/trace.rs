@@ -6,7 +6,7 @@
 use crate::Result;
 use crate::cache::Cache;
 use crate::suspect::{LinkState, link_state};
-use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement};
+use req_lib::{CodeRef, Coverage, Link, LinkType, Requirement, RequirementStatus};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -20,6 +20,8 @@ pub struct TraceGraph {
     pub links: Vec<Link>,
     /// Children index: parent ID → child IDs
     children: HashMap<String, Vec<String>>,
+    /// Namespaces of pulled upstream baselines (LLR-0044)
+    known_namespaces: std::collections::BTreeSet<String>,
 }
 
 impl TraceGraph {
@@ -59,7 +61,41 @@ impl TraceGraph {
             code_refs,
             links,
             children,
+            known_namespaces: Default::default(),
         })
+    }
+
+    /// Add the requirements of pulled upstream baselines (`<NS>:<ID>`) and
+    /// mark their namespaces as known (LLR-0044). External requirements are
+    /// context only: they carry no coverage or gap expectations of their own.
+    // REQ: LLR-0044
+    pub fn with_external(
+        mut self,
+        external: Vec<Requirement>,
+        namespaces: std::collections::BTreeSet<String>,
+    ) -> Self {
+        for req in external {
+            for parent in req.parents() {
+                self.children
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push(req.id.clone());
+            }
+            self.requirements.insert(req.id.clone(), req);
+        }
+        for ids in self.children.values_mut() {
+            ids.sort();
+            ids.dedup();
+        }
+        self.known_namespaces.extend(namespaces);
+        self
+    }
+
+    /// A qualified ID whose namespace is neither local nor pulled.
+    fn in_unknown_namespace(&self, id: &str) -> bool {
+        req_lib::namespace::split_namespace(id)
+            .0
+            .is_some_and(|ns| !self.known_namespaces.contains(ns))
     }
 
     /// Get a requirement by ID
@@ -157,6 +193,9 @@ impl TraceGraph {
         let mut coverage = Coverage::default();
 
         for (id, req) in &self.requirements {
+            if is_namespaced(id) {
+                continue; // external (LLR-0044)
+            }
             let def = req.req_type.def();
             if def.expects_children() {
                 coverage.hlr_total += 1;
@@ -197,6 +236,9 @@ impl TraceGraph {
         let mut gaps = TraceGaps::default();
 
         for (id, req) in &self.requirements {
+            if is_namespaced(id) {
+                continue; // external: context only (LLR-0044)
+            }
             let def = req.req_type.def();
             if def.expects_children() && !self.children.contains_key(id) {
                 gaps.hlr_without_llr.push(id.clone());
@@ -211,12 +253,13 @@ impl TraceGraph {
                 }
                 if parents
                     .iter()
-                    .any(|p| !self.requirements.contains_key(*p) && !is_namespaced(p))
+                    .any(|p| !self.requirements.contains_key(*p) && !self.in_unknown_namespace(p))
                 {
                     gaps.llr_missing_parent.push(id.clone());
                 }
+                // Kind rules apply within the project, not across namespaces.
                 if def.enforce_parent_kind
-                    && parents.iter().any(|p| {
+                    && parents.iter().filter(|p| !is_namespaced(p)).any(|p| {
                         self.requirements
                             .get(*p)
                             .is_some_and(|p| !def.parents.contains(&p.req_type.id_prefix()))
@@ -240,13 +283,27 @@ impl TraceGraph {
             } else if states.contains(&LinkState::Unconfirmed) {
                 gaps.unconfirmed.push(id.clone());
             }
+            // REQ: LLR-0044
+            if req.parents().into_iter().any(|p| {
+                is_namespaced(p)
+                    && self
+                        .requirements
+                        .get(p)
+                        .is_some_and(|r| r.status == RequirementStatus::Deprecated)
+            }) {
+                gaps.deprecated_parent.push(id.clone());
+            }
         }
 
         // IDs still qualified after canonicalisation belong to a namespace
         // that is not the local one (LLR-0043); report them once, as such.
         let mut unknown_ns = std::collections::BTreeSet::new();
-        for req in self.requirements.values() {
-            unknown_ns.extend(req.parents().into_iter().filter(|p| is_namespaced(p)));
+        for req in self.requirements.values().filter(|r| !is_namespaced(&r.id)) {
+            unknown_ns.extend(
+                req.parents()
+                    .into_iter()
+                    .filter(|p| self.in_unknown_namespace(p)),
+            );
         }
 
         for link in &self.links {
@@ -254,7 +311,7 @@ impl TraceGraph {
             {
                 gaps.undefined_ids.push(link.source.clone());
             }
-            if is_namespaced(&link.target) {
+            if self.in_unknown_namespace(&link.target) {
                 unknown_ns.insert(&link.target);
             } else if !self.requirements.contains_key(&link.target) {
                 gaps.undefined_ids.push(link.target.clone());
@@ -262,13 +319,14 @@ impl TraceGraph {
         }
 
         for req_id in self.code_refs.keys() {
-            if is_namespaced(req_id) {
+            if self.in_unknown_namespace(req_id) {
                 unknown_ns.insert(req_id);
             } else if !self.requirements.contains_key(req_id) {
                 gaps.code_refs_undefined.push(req_id.clone());
             }
         }
         gaps.unknown_namespace = unknown_ns.into_iter().map(str::to_string).collect();
+        gaps.deprecated_parent.sort();
 
         gaps.hlr_without_llr.sort();
         gaps.llr_without_parent.sort();
@@ -390,6 +448,7 @@ impl TraceGraph {
             let (parent, parent_prefix) = req
                 .parents()
                 .into_iter()
+                .filter(|p| !is_namespaced(p))
                 .find_map(|p| {
                     let kind = self.requirements.get(p)?.req_type.id_prefix();
                     (!allowed.contains(&kind)).then_some((p, kind))
@@ -469,6 +528,32 @@ impl TraceGraph {
             });
         }
 
+        // REQ: LLR-0044
+        for id in &gaps.deprecated_parent {
+            let mut deprecated: Vec<&str> = self.requirements[id]
+                .parents()
+                .into_iter()
+                .filter(|p| {
+                    is_namespaced(p)
+                        && self
+                            .requirements
+                            .get(*p)
+                            .is_some_and(|r| r.status == RequirementStatus::Deprecated)
+                })
+                .collect();
+            deprecated.sort();
+            issues.push(ValidationIssue {
+                severity: Severity::Warning,
+                message: format!(
+                    "{} '{}' traces to deprecated upstream requirement {}",
+                    prefix(id),
+                    id,
+                    deprecated.join(", ")
+                ),
+                requirement_id: Some(id.clone()),
+            });
+        }
+
         // REQ: LLR-0043
         for id in &gaps.unknown_namespace {
             let ns = req_lib::namespace::split_namespace(id)
@@ -523,7 +608,9 @@ impl TraceGraph {
                 });
             }
             // Namespaced targets are reported as unknown namespace (LLR-0043).
-            if !self.requirements.contains_key(&link.target) && !is_namespaced(&link.target) {
+            if !self.requirements.contains_key(&link.target)
+                && !self.in_unknown_namespace(&link.target)
+            {
                 issues.push(ValidationIssue {
                     severity: Severity::Error,
                     message: format!("Link target '{}' does not exist", link.target),
@@ -622,6 +709,9 @@ pub struct TraceGaps {
     /// (LLR-0043), sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_namespace: Vec<String>,
+    /// Requirements with a parent that is deprecated upstream (LLR-0044).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deprecated_parent: Vec<String>,
 }
 
 impl TraceGaps {

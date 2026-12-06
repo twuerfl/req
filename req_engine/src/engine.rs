@@ -58,6 +58,7 @@ impl ReqEngine {
         let config = Config::load(&Config::config_path(base))?;
         let kinds = config.kind_set()?;
         config.namespace()?;
+        config.upstreams()?;
         let mut cache = Cache::open(&config.cache_path(base), busy_timeout_ms)?;
         cache.set_kinds(kinds);
 
@@ -117,7 +118,69 @@ impl ReqEngine {
 
     /// Build the traceability graph from cache.
     pub fn graph(&self) -> Result<TraceGraph> {
-        TraceGraph::from_cache(&self.cache)
+        let graph = TraceGraph::from_cache(&self.cache)?;
+        let lock = self.upstream_lock()?;
+        if lock.upstream.is_empty() {
+            return Ok(graph);
+        }
+        let known = lock.upstream.iter().map(|u| u.id.clone()).collect();
+        Ok(graph.with_external(self.external_requirements()?, known))
+    }
+
+    /// The local requirement files, without the pulled baselines below
+    /// `requirements/external/` (LLR-0044).
+    // REQ: LLR-0044
+    fn read_local_requirements(&self) -> Vec<Requirement> {
+        let req_dir = self.config.requirements_path(&self.base);
+        self.markdown()
+            .read_tree(&req_dir, Some(&req_dir.join(crate::upstream::EXTERNAL_DIR)))
+    }
+
+    /// The upstream lock; empty when the project has no upstreams.
+    fn upstream_lock(&self) -> Result<crate::upstream::UpstreamLock> {
+        crate::upstream::read_lock(&self.base)
+    }
+
+    /// The pulled upstream requirements as `<namespace>:<ID>` (LLR-0044).
+    // REQ: LLR-0044
+    pub fn external_requirements(&self) -> Result<Vec<Requirement>> {
+        let lock = self.upstream_lock()?;
+        if lock.upstream.is_empty() {
+            return Ok(Vec::new());
+        }
+        crate::upstream::load_external(&self.config.requirements_path(&self.base), &lock)
+    }
+
+    /// Pull the configured upstreams (all, or only `id`) into
+    /// `requirements/external/` and update `.req/upstream.lock`.
+    // REQ: LLR-0044
+    pub fn pull(
+        &self,
+        id: Option<&str>,
+        allow_dirty: bool,
+    ) -> Result<Vec<crate::upstream::PullResult>> {
+        let specs = self.config.upstreams()?;
+        if let Some(id) = id
+            && !specs.iter().any(|s| s.id == id)
+        {
+            return Err(Error::Config(format!(
+                "no [[upstream]] with id '{id}' in .req/config.toml"
+            )));
+        }
+        let req_dir = self.config.requirements_path(&self.base);
+        specs
+            .iter()
+            .filter(|s| id.is_none_or(|i| s.id == i))
+            .map(|s| crate::upstream::pull(&self.base, &req_dir, s, allow_dirty))
+            .collect()
+    }
+
+    /// Reject IDs of pulled upstream requirements for write operations.
+    fn ensure_local(&self, id: &str) -> Result<()> {
+        if req_lib::namespace::foreign_namespace(id, self.namespace()).is_some() {
+            return Err(Error::ReadOnly(id.to_string()));
+        }
+        Ok(())
     }
 
     // ── Requirements ──────────────────────────────────────────────────────────
@@ -148,8 +211,14 @@ impl ReqEngine {
         let parent = parent.map(|p| self.local_id(p));
         let parent = parent.as_deref();
 
+        let parent_exists = |pid: &str| -> Result<bool> {
+            if req_lib::namespace::split_namespace(pid).0.is_some() {
+                return Ok(self.external_requirements()?.iter().any(|e| e.id == pid));
+            }
+            self.cache.requirement_exists(pid)
+        };
         if let Some(pid) = parent
-            && !self.cache.requirement_exists(pid)?
+            && !parent_exists(pid)?
         {
             return Err(Error::ParentNotFound(pid.to_string()));
         }
@@ -184,6 +253,9 @@ impl ReqEngine {
     /// Write requirement files below the configured `requirements_dir`.
     // REQ: LLR-0008
     pub fn write_requirement_files(&self, requirements: &[Requirement]) -> Result<()> {
+        for req in requirements {
+            self.ensure_local(&req.id)?;
+        }
         self.markdown()
             .write_to_requirements_dir(requirements, &self.config.requirements_path(&self.base))
     }
@@ -198,6 +270,9 @@ impl ReqEngine {
         self.canonicalize(&mut requirements);
         let requirements = requirements.as_slice();
         for req in requirements {
+            self.ensure_local(&req.id)?;
+        }
+        for req in requirements {
             self.cache.upsert_requirement(req)?;
         }
         let stamped = self.with_parent_hashes(requirements)?;
@@ -209,12 +284,16 @@ impl ReqEngine {
 
     /// Copies of `requirements` with the current hashes of their parents.
     fn with_parent_hashes(&self, requirements: &[Requirement]) -> Result<Vec<Requirement>> {
+        let external = self.external_requirements()?;
         requirements
             .iter()
             .map(|req| {
                 let mut req = req.clone();
                 let mut lookup_err = None;
                 crate::suspect::stamp_parent_hashes(&mut req, |id| {
+                    if req_lib::namespace::split_namespace(id).0.is_some() {
+                        return external.iter().find(|e| e.id == id).cloned();
+                    }
                     self.cache.get_requirement(id).unwrap_or_else(|e| {
                         lookup_err = Some(e);
                         None
@@ -234,8 +313,10 @@ impl ReqEngine {
     /// Returns `true` when the file changed.
     // REQ: LLR-0041
     pub fn confirm(&self, id: &str) -> Result<bool> {
+        let id = self.local_id(id);
+        self.ensure_local(&id)?;
         self.load_requirements_from_disk()?;
-        self.confirm_loaded(&self.local_id(id))
+        self.confirm_loaded(&id)
     }
 
     /// Re-confirm every requirement that has parents; returns the IDs whose
@@ -292,6 +373,7 @@ impl ReqEngine {
     ) -> Result<RemoveResult> {
         let id = self.local_id(id);
         let id = id.as_str();
+        self.ensure_local(id)?;
         let req = self
             .cache
             .get_requirement(id)?
@@ -458,7 +540,7 @@ impl ReqEngine {
         if !req_dir.is_dir() {
             return Ok(());
         }
-        let mut on_disk = self.markdown().read(&req_dir)?;
+        let mut on_disk = self.read_local_requirements();
         self.canonicalize(&mut on_disk);
         let loaded: std::collections::HashSet<&str> =
             on_disk.iter().map(|r| r.id.as_str()).collect();
@@ -518,6 +600,18 @@ impl ReqEngine {
         let graph = self.graph()?;
         // Re-use graph.validate() but inject the import flags from the full gaps
         let mut issues = graph.validate_with_gaps(full_gaps);
+        // REQ: LLR-0044
+        for (severity, message) in crate::upstream::verify(
+            &self.base,
+            &self.config.requirements_path(&self.base),
+            self.config.upstreams()?,
+        ) {
+            issues.push(ValidationIssue {
+                severity,
+                message,
+                requirement_id: None,
+            });
+        }
         issues.sort_by(|a, b| {
             a.requirement_id
                 .as_deref()
@@ -541,7 +635,7 @@ impl ReqEngine {
             (Vec::new(), Vec::new())
         };
         let new = if req_dir.is_dir() {
-            adapter.read(&req_dir)?
+            self.read_local_requirements()
         } else {
             Vec::new()
         };
@@ -870,7 +964,7 @@ impl ReqEngine {
                             .clone(),
                     ]
                 } else {
-                    graph.requirements.values().cloned().collect()
+                    local_requirements(&graph)
                 };
                 requirements.sort_by(|a, b| a.id.cmp(&b.id));
                 self.qualify_for_export(&mut requirements);
@@ -924,7 +1018,7 @@ impl ReqEngine {
                             .clone(),
                     ]
                 } else {
-                    graph.requirements.values().cloned().collect()
+                    local_requirements(&graph)
                 };
                 requirements.sort_by(|a, b| a.id.cmp(&b.id));
                 self.qualify_for_export(&mut requirements);
@@ -1036,7 +1130,7 @@ impl ReqEngine {
         }
 
         let adapter = self.markdown();
-        let requirements = adapter.read(&req_dir)?;
+        let requirements = self.read_local_requirements();
 
         let mut migrated = Vec::new();
         let mut errors = Vec::new();
@@ -1162,4 +1256,14 @@ pub struct ScanResult {
     pub refs_found: usize,
     pub undefined_refs: Vec<String>,
     pub missing_dirs: Vec<PathBuf>,
+}
+
+/// The graph's own requirements, without pulled upstream baselines (LLR-0044).
+fn local_requirements(graph: &TraceGraph) -> Vec<Requirement> {
+    graph
+        .requirements
+        .values()
+        .filter(|r| req_lib::namespace::split_namespace(&r.id).0.is_none())
+        .cloned()
+        .collect()
 }

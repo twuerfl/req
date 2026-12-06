@@ -215,6 +215,15 @@ pub enum Commands {
         #[arg(long, conflicts_with = "id")]
         all: bool,
     },
+
+    /// Pull upstream baselines into requirements/external/ (experimental)
+    Pull {
+        /// Upstream ID to pull (default: all configured upstreams)
+        id: Option<String>,
+        /// Pull even if the upstream has uncommitted changes (recorded in the lock)
+        #[arg(long)]
+        allow_dirty: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -341,6 +350,7 @@ impl Cli {
                 yes,
             } => self.cmd_remove(&base, id, *cache_only, *force, *yes),
             Commands::Confirm { id, all } => self.cmd_confirm(&base, id.as_deref(), *all),
+            Commands::Pull { id, allow_dirty } => self.cmd_pull(&base, id.as_deref(), *allow_dirty),
         };
 
         match result {
@@ -411,6 +421,48 @@ impl Cli {
     }
 
     // REQ: LLR-0041
+    // REQ: LLR-0044
+    fn cmd_pull(
+        &self,
+        base: &std::path::Path,
+        id: Option<&str>,
+        allow_dirty: bool,
+    ) -> anyhow::Result<()> {
+        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let results = engine.pull(id, allow_dirty)?;
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&results)?);
+            return Ok(());
+        }
+        if results.is_empty() {
+            println!("No [[upstream]] configured in .req/config.toml");
+        }
+        for r in &results {
+            let commit = r
+                .commit
+                .as_deref()
+                .map_or("no git".to_string(), |c| c.chars().take(12).collect());
+            println!(
+                "{} {}: {} files ({}{}), +{} ~{} -{}",
+                "✓".green(),
+                r.id,
+                r.files,
+                commit,
+                if r.dirty { ", dirty" } else { "" },
+                r.added.len(),
+                r.changed.len(),
+                r.removed.len()
+            );
+        }
+        if results
+            .iter()
+            .any(|r| !r.changed.is_empty() || !r.removed.is_empty())
+        {
+            println!("Run `req check` to see local requirements affected by the update.");
+        }
+        Ok(())
+    }
+
     fn cmd_confirm(
         &self,
         base: &std::path::Path,
@@ -651,6 +703,14 @@ impl Cli {
         if !gaps.undefined_ids.is_empty() {
             println!("Undefined requirement IDs:");
             for id in &gaps.undefined_ids {
+                println!("  - {}", id);
+            }
+            println!();
+        }
+
+        if !gaps.deprecated_parent.is_empty() {
+            println!("Tracing to deprecated upstream requirements:");
+            for id in &gaps.deprecated_parent {
                 println!("  - {}", id);
             }
             println!();
