@@ -663,8 +663,14 @@ impl Cli {
             })?,
         };
         let host = host.host();
-        let changes = req_host::fetch(&req_host::CliApi::new(host), host, &repository, &range)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let changes = req_host::fetch(
+            &req_host::CliApi::new(host),
+            host,
+            &repository,
+            &range,
+            req_host::Retry::default(),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
         Ok(req_engine::bundle::ApprovalInput {
             host: host.as_str().to_string(),
             repository,

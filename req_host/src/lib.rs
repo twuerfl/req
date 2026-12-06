@@ -139,6 +139,28 @@ fn pick_merged(
     }
 }
 
+/// How often to look up a commit again when the host reports no merged
+/// request for it. Hosts link a freshly merged commit to its request
+/// asynchronously (seen with GitHub after a rebase merge), so a commit
+/// merged seconds ago can briefly look like a direct push.
+#[derive(Debug, Clone, Copy)]
+pub struct Retry {
+    /// Lookups in total (at least one).
+    pub attempts: u32,
+    /// Pause between lookups.
+    pub delay: std::time::Duration,
+}
+
+impl Default for Retry {
+    /// Four lookups, five seconds apart.
+    fn default() -> Self {
+        Self {
+            attempts: 4,
+            delay: std::time::Duration::from_secs(5),
+        }
+    }
+}
+
 /// Fetch, for every commit of `range`, its merged request and reviews.
 // REQ: LLR-0047
 pub fn fetch(
@@ -146,15 +168,25 @@ pub fn fetch(
     host: Host,
     repository: &str,
     range: &ApprovalRange,
+    retry: Retry,
 ) -> Result<Vec<HostChange>, String> {
     range
         .commits
         .iter()
         .map(|c| {
-            let found = match host {
-                Host::GitHub => github_change(api, repository, &c.commit)?,
-                Host::GitLab => gitlab_change(api, repository, &c.commit)?,
-            };
+            let mut found = None;
+            for attempt in 0..retry.attempts.max(1) {
+                if attempt > 0 {
+                    std::thread::sleep(retry.delay);
+                }
+                found = match host {
+                    Host::GitHub => github_change(api, repository, &c.commit)?,
+                    Host::GitLab => gitlab_change(api, repository, &c.commit)?,
+                };
+                if found.is_some() {
+                    break;
+                }
+            }
             Ok(found.unwrap_or_else(|| HostChange {
                 commit: c.commit.clone(),
                 change: None,

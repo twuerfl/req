@@ -30,3 +30,6 @@ anyhow = "1.0"
 [features]
 default = []
 reqif = ["req_engine/reqif"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

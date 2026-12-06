@@ -361,3 +361,22 @@ fn hook_install_strict_writes_strict_flag() {
         "strict hook should contain '--strict', got:\n{content}"
     );
 }
+
+/// TC-006 — writing to a closed pipe (`req … | head`) ends quietly instead
+/// of panicking.
+// VERIFIES: TST-0027
+#[cfg(unix)]
+#[test]
+fn closed_stdout_pipe_does_not_panic() {
+    use std::process::Stdio;
+    let mut child = req()
+        .args(["list", "--base", env!("CARGO_MANIFEST_DIR")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn req");
+    drop(child.stdout.take()); // close the reading end before req writes
+    let out = child.wait_with_output().expect("wait for req");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
