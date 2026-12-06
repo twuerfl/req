@@ -1,10 +1,10 @@
 //! Code scanner for inline requirement tags.
 //!
 //! Scans source code files for tags like:
-//! - `// REQ:: LLR-0123` - single line tag
-//! - `/* REQ:: LLR-0123, LLR-0456 */` - multi-ID tag
-//! - `// VERIFIES: LLR-0123` - test verification tag
-//! - `// BEGIN-REQ: LLR-0123` ... `// END-REQ: LLR-0123` - block tag
+//! - `// REQ:: LLR-NNNN` - single line tag
+//! - `/* REQ:: LLR-NNNN, LLR-MMMM */` - multi-ID tag
+//! - `// VERIFIES: LLR-NNNN` - test verification tag
+//! - `// BEGIN-REQ: LLR-NNNN` ... `// END-REQ: LLR-NNNN` - block tag
 
 use crate::{Error, Result};
 use regex::Regex;

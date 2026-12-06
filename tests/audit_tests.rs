@@ -152,7 +152,7 @@ fn triviality_comment_only_span_is_zero_substantive() {
     let path = write_tmp_file(
         dir.path(),
         "foo.rs",
-        "// REQ: LLR-0001\n\n// just a comment\n",
+        "// REQ\u{3a} LLR-0001\n\n// just a comment\n",
     );
     let findings = triviality::analyse_code_ref(&path, 1, Some(3), "LLR-0001").unwrap();
     assert!(
@@ -171,7 +171,7 @@ fn triviality_branching_function_no_findings() {
     let path = write_tmp_file(
         dir.path(),
         "lib.rs",
-        "// REQ: LLR-0001\nfn add(a: i32, b: i32) -> i32 {\n    let result = a + b;\n    if result > 100 { return 100; }\n    result\n}\n",
+        "// REQ\u{3a} LLR-0001\nfn add(a: i32, b: i32) -> i32 {\n    let result = a + b;\n    if result > 100 { return 100; }\n    result\n}\n",
     );
     let findings = triviality::analyse_code_ref(&path, 1, Some(6), "LLR-0001").unwrap();
     assert!(findings.is_empty(), "unexpected findings: {findings:?}");
@@ -185,7 +185,7 @@ fn triviality_detects_stub_body() {
     let path = write_tmp_file(
         dir.path(),
         "lib.rs",
-        "// REQ: LLR-0001\nfn foo() -> Result<()> {\n    Ok(())\n}\n",
+        "// REQ\u{3a} LLR-0001\nfn foo() -> Result<()> {\n    Ok(())\n}\n",
     );
     let findings = triviality::analyse_code_ref(&path, 1, Some(4), "LLR-0001").unwrap();
     assert!(
@@ -219,7 +219,7 @@ fn triviality_allow_dead_code_downgrades_stub_to_info() {
     let path = write_tmp_file(
         dir.path(),
         "lib.rs",
-        "#[allow(dead_code)]\n// REQ: LLR-0001\nfn foo() {\n    Ok(())\n}\n",
+        "#[allow(dead_code)]\n// REQ\u{3a} LLR-0001\nfn foo() {\n    Ok(())\n}\n",
     );
     let findings = triviality::analyse_code_ref(&path, 2, Some(5), "LLR-0001").unwrap();
     if let Some(s) = findings

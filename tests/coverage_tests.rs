@@ -4,7 +4,7 @@
 
 use req_engine::cache::Cache;
 use req_engine::trace::TraceGraph;
-use req_engine::{CodeRef, Requirement, RequirementType};
+use req_engine::{CodeRef, Link, LinkType, Requirement, RequirementType};
 use std::path::PathBuf;
 
 fn make_cache(dir: &std::path::Path) -> Cache {
@@ -129,4 +129,34 @@ fn test_coverage_json_serialisation() {
     let json = serde_json::to_string(&cov).unwrap();
     assert!(json.contains("hlr_total"));
     assert!(json.contains("llr_total"));
+}
+
+/// TC-005: An LLR verified by several tests counts once.
+// VERIFIES: TST-0005 TC-005
+#[test]
+fn test_llr_tested_counts_each_requirement_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = make_cache(dir.path());
+
+    for id in ["LLR-0001", "LLR-0002"] {
+        let llr = Requirement::new(id.to_string(), RequirementType::Llr, "Impl".to_string());
+        cache.upsert_requirement(&llr).unwrap();
+    }
+    for source in ["tests/a.rs", "tests/b.rs", "tests/c.rs"] {
+        cache
+            .insert_link(&Link {
+                source: source.to_string(),
+                target: "LLR-0001".to_string(),
+                link_type: LinkType::Verifies,
+            })
+            .unwrap();
+    }
+
+    let from_graph = TraceGraph::from_cache(&cache).unwrap().calculate_coverage();
+    let from_cache = cache.calculate_coverage().unwrap();
+
+    assert_eq!(from_graph.llr_total, 2);
+    assert_eq!(from_graph.llr_tested, 1);
+    assert!(from_graph.llr_tested <= from_graph.llr_total);
+    assert_eq!(from_cache.llr_tested, from_graph.llr_tested);
 }

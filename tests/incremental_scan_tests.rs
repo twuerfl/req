@@ -38,7 +38,7 @@ fn test_hash_stored_after_first_scan() {
     let engine = setup(&tmp);
     let base = tmp.path();
     seed_req(&engine, "LLR-0001");
-    write_src(base, "src/a.rs", "// REQ: LLR-0001\nfn a() {}\n");
+    write_src(base, "src/a.rs", "// REQ\u{3a} LLR-0001\nfn a() {}\n");
 
     let result = engine.scan(Some(&base.join("src")), false).unwrap();
     assert!(result.files_scanned >= 1);
@@ -59,7 +59,7 @@ fn test_unchanged_file_skipped_on_second_scan() {
     let engine = setup(&tmp);
     let base = tmp.path();
     seed_req(&engine, "LLR-0001");
-    write_src(base, "src/b.rs", "// REQ: LLR-0001\nfn b() {}\n");
+    write_src(base, "src/b.rs", "// REQ\u{3a} LLR-0001\nfn b() {}\n");
     let src = base.join("src");
 
     let r1 = engine.scan(Some(&src), false).unwrap();
@@ -94,12 +94,16 @@ fn test_modified_file_reparsed_and_hash_updated() {
     seed_req(&engine, "LLR-0002");
     let file = base.join("src").join("c.rs");
     let src = base.join("src");
-    write_src(base, "src/c.rs", "// REQ: LLR-0001\nfn c() {}\n");
+    write_src(base, "src/c.rs", "// REQ\u{3a} LLR-0001\nfn c() {}\n");
 
     let r1 = engine.scan(Some(&src), false).unwrap();
     let h1 = engine.cache().get_file_hash(&file).unwrap().unwrap();
 
-    fs::write(&file, "// REQ: LLR-0001\n// REQ: LLR-0002\nfn c() {}\n").unwrap();
+    fs::write(
+        &file,
+        "// REQ\u{3a} LLR-0001\n// REQ\u{3a} LLR-0002\nfn c() {}\n",
+    )
+    .unwrap();
 
     let r2 = engine.scan(Some(&src), false).unwrap();
     let h2 = engine.cache().get_file_hash(&file).unwrap().unwrap();
@@ -119,7 +123,7 @@ fn test_clear_forces_full_rescan() {
     let engine = setup(&tmp);
     let base = tmp.path();
     seed_req(&engine, "LLR-0001");
-    write_src(base, "src/d.rs", "// REQ: LLR-0001\nfn d() {}\n");
+    write_src(base, "src/d.rs", "// REQ\u{3a} LLR-0001\nfn d() {}\n");
     let src = base.join("src");
 
     engine.scan(Some(&src), false).unwrap();
@@ -142,7 +146,7 @@ fn test_incremental_matches_clear_scan() {
     let engine = setup(&tmp);
     let base = tmp.path();
     seed_req(&engine, "LLR-0001");
-    write_src(base, "src/e.rs", "// REQ: LLR-0001\nfn e() {}\n");
+    write_src(base, "src/e.rs", "// REQ\u{3a} LLR-0001\nfn e() {}\n");
     let src = base.join("src");
 
     let full = engine.scan(Some(&src), true).unwrap();
