@@ -209,6 +209,15 @@ fn commit_range() {
     let since = engine(&r.dir).approval_range(Some(&r.merge), None).unwrap();
     assert_eq!(since.commits.len(), 1);
 
+    // Right after a merge the range ends at the merge commit, not at the
+    // last commit of the merged branch (first-parent content commit).
+    git(&r.dir, &["checkout", "-q", "--detach", &r.merge]);
+    let at_merge = engine(&r.dir).approval_range(Some(&r.base), None).unwrap();
+    assert_eq!(at_merge.to, r.merge);
+    let commits: Vec<&str> = at_merge.commits.iter().map(|c| c.commit.as_str()).collect();
+    assert_eq!(commits, [r.merge.as_str()]);
+    git(&r.dir, &["checkout", "-q", "main"]);
+
     git(&r.dir, &["checkout", "-q", "-b", "side", &r.base]);
     fs::write(r.dir.join("d.txt"), "d").unwrap();
     let side = commit(&r.dir, "side");
