@@ -36,6 +36,7 @@ pub mod bundle;
 pub mod cache;
 pub mod config;
 pub mod diff;
+pub mod downstream;
 pub mod engine;
 pub mod error;
 pub mod parser;
@@ -45,14 +46,14 @@ pub mod suspect;
 pub mod trace;
 pub mod upstream;
 
-pub use engine::{MigrateResult, ReqEngine, ScanResult};
+pub use engine::{DeepSummary, MigrateResult, ReqEngine, ScanResult};
 pub use error::{Error, Result};
-pub use trace::{ImpactResult, Severity, TraceGaps, ValidationIssue};
+pub use trace::{ImpactResult, OutdatedLink, Severity, TraceGaps, ValidationIssue};
 
 // Re-export req_lib types so dependents need only one import
 pub use req_lib::{
-    AiExport, AuditBundle, CodeRef, Coverage, CriteriaReport, FindingSeverity, IndependenceResult,
-    KindDef, KindRole, KindSet, KindSpec, KindSpecRole, LineCoverageScore, Link, LinkType,
-    MutationReport, Requirement, RequirementStatus, RequirementType, SCHEMA_VERSION,
-    TrivialityReport,
+    AiExport, AuditBundle, CodeRef, Coverage, CriteriaReport, DeepCoverage, FindingSeverity,
+    IndependenceResult, KindDef, KindRole, KindSet, KindSpec, KindSpecRole, LineCoverageScore,
+    Link, LinkType, MissingPath, MissingReason, MutationReport, Requirement, RequirementStatus,
+    RequirementType, SCHEMA_VERSION, TraceBundle, TrivialityReport,
 };

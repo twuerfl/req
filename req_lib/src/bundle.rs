@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Current trace bundle format version.
-pub const BUNDLE_VERSION: u32 = 1;
+pub const BUNDLE_VERSION: u32 = 2;
 
 /// A node's trace bundle as written by `req publish`.
 // REQ: LLR-0045
@@ -109,6 +109,55 @@ pub struct BundleRequirement {
     /// Files whose `VERIFIES` tags point at this requirement, sorted.
     #[serde(default)]
     pub verified_in: Vec<String>,
+    /// Coverage across this and all lower levels (LLR-0046); `None` for
+    /// verification kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep: Option<DeepCoverage>,
+}
+
+/// Coverage of a requirement across all levels below it (LLR-0046).
+// REQ: LLR-0046
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeepCoverage {
+    /// `true` if every refinement path is implemented and verified.
+    pub covered: bool,
+    /// The paths where coverage is missing, sorted.
+    #[serde(default)]
+    pub missing: Vec<MissingPath>,
+}
+
+/// A refinement path that ends in a node without coverage.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissingPath {
+    /// IDs from the reporting requirement down to the failing node.
+    pub path: Vec<String>,
+    /// Why the last node is not covered.
+    pub reason: MissingReason,
+}
+
+/// Why a node on a refinement path is not covered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingReason {
+    /// Neither refined nor implemented in code.
+    NotRefined,
+    /// Implemented-in-code kind without a code reference.
+    NotImplemented,
+    /// Implemented but without a `VERIFIES` tag.
+    NotVerified,
+}
+
+impl MissingReason {
+    /// Human-readable form (`"not verified"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MissingReason::NotRefined => "not refined",
+            MissingReason::NotImplemented => "not implemented",
+            MissingReason::NotVerified => "not verified",
+        }
+    }
 }
 
 /// One tagged code location.

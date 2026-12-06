@@ -44,6 +44,8 @@ pub enum FailOn {
     Suspect,
     /// With --diff: requirements are approved and source files change together
     ApprovalWithCode,
+    /// A collected downstream requirement refines an outdated local parent
+    Outdated,
 }
 
 #[derive(Subcommand, Debug)]
@@ -225,6 +227,12 @@ pub enum Commands {
         allow_dirty: bool,
     },
 
+    /// Collect downstream trace bundles into .req/downstream/ (experimental)
+    Collect {
+        /// Downstream ID to collect (default: all configured downstreams)
+        id: Option<String>,
+    },
+
     /// Write this project's trace bundle for the level above (experimental)
     Publish {
         /// Output file (default: .req/bundle/<project_id>.json)
@@ -364,6 +372,7 @@ impl Cli {
             } => self.cmd_remove(&base, id, *cache_only, *force, *yes),
             Commands::Confirm { id, all } => self.cmd_confirm(&base, id.as_deref(), *all),
             Commands::Pull { id, allow_dirty } => self.cmd_pull(&base, id.as_deref(), *allow_dirty),
+            Commands::Collect { id } => self.cmd_collect(&base, id.as_deref()),
             Commands::Publish {
                 output,
                 evidence,
@@ -477,6 +486,45 @@ impl Cli {
             .any(|r| !r.changed.is_empty() || !r.removed.is_empty())
         {
             println!("Run `req check` to see local requirements affected by the update.");
+        }
+        Ok(())
+    }
+
+    fn cmd_collect(&self, base: &std::path::Path, id: Option<&str>) -> anyhow::Result<()> {
+        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let results = engine.collect(id)?;
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&results)?);
+            return Ok(());
+        }
+        if results.is_empty() {
+            println!("No [[downstream]] configured in .req/config.toml");
+        }
+        for r in &results {
+            let commit = r
+                .commit
+                .as_deref()
+                .map_or("no git".to_string(), |c| c.chars().take(12).collect());
+            println!(
+                "{} {}: {} requirements ({}){}",
+                "✓".green(),
+                r.id,
+                r.requirements,
+                commit,
+                if r.unchanged { " (unchanged)" } else { "" }
+            );
+            if r.outdated_baseline {
+                println!(
+                    "  {} built against an outdated baseline of this project",
+                    "!".yellow()
+                );
+            }
+            for (child, parent) in &r.outdated_links {
+                println!(
+                    "  {} {child} refines an outdated version of {parent}",
+                    "!".yellow()
+                );
+            }
         }
         Ok(())
     }
@@ -638,9 +686,21 @@ impl Cli {
     fn cmd_coverage(&self, base: &std::path::Path) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
         let coverage = engine.coverage()?;
+        // REQ: LLR-0046
+        let deep = engine.deep_summary()?;
 
         if self.format == "json" {
-            println!("{}", serde_json::to_string_pretty(&coverage)?);
+            // Without collected downstreams the output is unchanged.
+            match &deep {
+                None => println!("{}", serde_json::to_string_pretty(&coverage)?),
+                Some(deep) => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&req_engine::engine::CoverageAcrossLevels {
+                        coverage: &coverage,
+                        across_levels: deep,
+                    })?
+                ),
+            }
             return Ok(());
         }
 
@@ -685,13 +745,32 @@ impl Cli {
             coverage.llr_test_percent()
         );
 
+        if let Some(deep) = deep {
+            let percent = if deep.top_level == 0 {
+                0.0
+            } else {
+                deep.covered as f64 * 100.0 / deep.top_level as f64
+            };
+            println!();
+            println!("Across levels (with {}):", deep.downstream.join(", "));
+            println!("  Top-level:   {}", deep.top_level);
+            println!("  Covered:     {} ({:.1}%)", deep.covered, percent);
+        }
+
         Ok(())
     }
 
     fn cmd_gaps(&self, base: &std::path::Path) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
         let gaps = engine.gaps_full()?;
-        let llrs_without_tests = engine.cache().get_llrs_without_tests()?;
+        // Requirements refined downstream are verified there (LLR-0046).
+        let graph = engine.graph()?;
+        let llrs_without_tests: Vec<String> = engine
+            .cache()
+            .get_llrs_without_tests()?
+            .into_iter()
+            .filter(|id| !graph.refined_downstream(id))
+            .collect();
 
         println!("Traceability Gaps");
         println!("═════════════════");
@@ -784,6 +863,24 @@ impl Cli {
             for id in &gaps.unknown_namespace {
                 println!("  - {}", id);
             }
+            println!();
+        }
+
+        // REQ: LLR-0046
+        if !gaps.not_covered.is_empty() {
+            println!("Not covered across levels:");
+            for m in &gaps.not_covered {
+                println!("  - {}: {}", m.path.join(" → "), m.reason.as_str());
+            }
+            println!();
+        }
+
+        if !gaps.outdated_link.is_empty() {
+            println!("Downstream refinements of outdated requirements:");
+            for l in &gaps.outdated_link {
+                println!("  - {} → {}", l.parent, l.child);
+            }
+            println!("  → the downstream must pull, review and re-publish");
             println!();
         }
 
@@ -914,6 +1011,17 @@ impl Cli {
             let suspect = engine.gaps()?.suspect;
             if !suspect.is_empty() {
                 violations.push(format!("suspect links: {}", suspect.join(", ")));
+            }
+        }
+        // REQ: LLR-0046
+        if fail_on.contains(&FailOn::Outdated) {
+            let outdated = engine.gaps()?.outdated_link;
+            if !outdated.is_empty() {
+                let list: Vec<String> = outdated
+                    .iter()
+                    .map(|l| format!("{} → {}", l.parent, l.child))
+                    .collect();
+                violations.push(format!("outdated links: {}", list.join(", ")));
             }
         }
         if fail_on.contains(&FailOn::ApprovalWithCode)

@@ -98,6 +98,15 @@ impl TraceGraph {
             .is_some_and(|ns| !self.known_namespaces.contains(ns))
     }
 
+    /// `true` if a collected downstream requirement refines `id`
+    /// (LLR-0046); it is then implemented below, not in local code.
+    // REQ: LLR-0046
+    pub fn refined_downstream(&self, id: &str) -> bool {
+        self.get_children(id)
+            .iter()
+            .any(|c| is_namespaced(&c.id) && c.req_type.role() != req_lib::KindRole::Verification)
+    }
+
     /// Get a requirement by ID
     pub fn get_requirement(&self, id: &str) -> Option<&Requirement> {
         self.requirements.get(id)
@@ -276,7 +285,10 @@ impl TraceGraph {
                     gaps.parent_kind_mismatch.push(id.clone());
                 }
             }
-            if def.expects_code() && !self.code_refs.contains_key(id) {
+            if def.expects_code()
+                && !self.code_refs.contains_key(id)
+                && !self.refined_downstream(id)
+            {
                 gaps.llr_without_code.push(id.clone());
             }
             // Suspect / unconfirmed parent links (LLR-0041); each ID once.
@@ -720,6 +732,23 @@ pub struct TraceGaps {
     /// Requirements with a parent that is deprecated upstream (LLR-0044).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deprecated_parent: Vec<String>,
+    /// Refinement paths of top-level requirements that are not covered
+    /// across levels (LLR-0046); only with collected downstreams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_covered: Vec<req_lib::MissingPath>,
+    /// Downstream requirements refining an outdated version of a local
+    /// parent (LLR-0046), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outdated_link: Vec<OutdatedLink>,
+}
+
+/// A downstream requirement whose recorded parent hash is not current.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct OutdatedLink {
+    /// Qualified downstream requirement.
+    pub child: String,
+    /// Local parent.
+    pub parent: String,
 }
 
 impl TraceGaps {
@@ -737,6 +766,8 @@ impl TraceGaps {
             && self.import_stale.is_empty()
             && self.import_orphaned.is_empty()
             && self.unknown_namespace.is_empty()
+            && self.not_covered.is_empty()
+            && self.outdated_link.is_empty()
     }
 }
 

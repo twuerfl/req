@@ -26,7 +26,7 @@ pub use audit::{
 };
 pub use bundle::{
     BUNDLE_VERSION, BundleCodeRef, BundleDownstream, BundleEvidence, BundleRequirement,
-    BundleUpstream, TraceBundle,
+    BundleUpstream, DeepCoverage, MissingPath, MissingReason, TraceBundle,
 };
 pub use models::{
     AiExport, CodeRef, Coverage, KindDef, KindRole, KindSet, KindSpec, KindSpecRole, Link,

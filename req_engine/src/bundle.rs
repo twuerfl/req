@@ -25,20 +25,27 @@ pub fn render(bundle: &TraceBundle) -> Result<String> {
 pub fn read_bundle(path: &Path) -> Result<(TraceBundle, String)> {
     let bytes = fs::read(path)
         .map_err(|e| Error::Config(format!("cannot read trace bundle {}: {e}", path.display())))?;
-    let hash = crate::upstream::file_hash(&bytes);
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
+    Ok((
+        parse_bundle(&bytes, path)?,
+        crate::upstream::file_hash(&bytes),
+    ))
+}
+
+/// Parse the bytes of a bundle file (`path` is used in messages only).
+// REQ: LLR-0045
+pub fn parse_bundle(bytes: &[u8], path: &Path) -> Result<TraceBundle> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| Error::Parse(format!("trace bundle {}: {e}", path.display())))?;
     let version = value.get("bundle_version").and_then(|v| v.as_u64());
     if version != Some(u64::from(BUNDLE_VERSION)) {
         return Err(Error::Parse(format!(
-            "trace bundle {}: unsupported bundle_version {} (expected {BUNDLE_VERSION})",
+            "trace bundle {}: unsupported bundle_version {} (expected {BUNDLE_VERSION}; re-publish it)",
             path.display(),
             version.map_or("missing".to_string(), |v| v.to_string())
         )));
     }
-    let bundle = serde_json::from_value(value)
-        .map_err(|e| Error::Parse(format!("trace bundle {}: {e}", path.display())))?;
-    Ok((bundle, hash))
+    serde_json::from_value(value)
+        .map_err(|e| Error::Parse(format!("trace bundle {}: {e}", path.display())))
 }
 
 /// Title or text with normalised line endings and trimmed whitespace, so the

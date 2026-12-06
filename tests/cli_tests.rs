@@ -36,7 +36,7 @@ fn help_output() -> String {
 
 // ── TST-0027: CLI command surface ─────────────────────────────────────────────
 
-/// TC-001 — All 23 commands are present in `req --help`.
+/// TC-001 — All 24 commands are present in `req --help`.
 // VERIFIES: TST-0027
 #[test]
 fn help_lists_all_commands() {
@@ -66,6 +66,7 @@ fn help_lists_all_commands() {
         "confirm",
         "pull",
         "publish",
+        "collect",
     ];
 
     for cmd in expected {

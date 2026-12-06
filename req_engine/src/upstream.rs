@@ -192,6 +192,18 @@ fn select_files(req_dir: &Path, kinds: &KindSet, id: &str) -> Result<BTreeMap<St
     Ok(files)
 }
 
+/// The baseline hash a downstream `req pull` of the project at `base` would
+/// record now (LLR-0046: detecting bundles built against an older baseline).
+// REQ: LLR-0046
+pub fn current_baseline(base: &Path, config: &Config) -> Result<String> {
+    let ns = config.namespace()?.unwrap_or_default();
+    let files = select_files(&config.requirements_path(base), &config.kind_set()?, ns)?
+        .iter()
+        .map(|(rel, bytes)| (rel.clone(), file_hash(bytes)))
+        .collect();
+    Ok(baseline_hash(&files))
+}
+
 /// Upstream `HEAD` commit and whether its requirements or config have
 /// uncommitted changes; `(None, false)` if the upstream is not a Git checkout.
 fn git_state(source: &Path, req_dir_rel: &str) -> Result<(Option<String>, bool)> {
