@@ -317,8 +317,8 @@ bundle = "../cell-sw/.req/bundle/CELL.json"
 
 The same repository state always produces the same bytes (no timestamps,
 sorted content, `/` paths, normalised line endings). `commit` is the latest
-commit that changed anything other than the bundle file, so the bundle can be
-committed and stays current. `req publish` refuses uncommitted changes unless
+commit on the current branch (`--first-parent`) that changed anything other
+than the bundle file, so the bundle can be committed and stays current. `req publish` refuses uncommitted changes unless
 `--allow-dirty` is given, and refuses an upstream baseline that does not match
 `.req/upstream.lock`. A bundle is referenced by the BLAKE3 hash of its file.
 

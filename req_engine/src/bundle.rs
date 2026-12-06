@@ -74,8 +74,10 @@ pub fn relative_to(base: &Path, path: &Path) -> Option<String> {
 /// Commit and dirty state of the project at `base`, ignoring `exclude` (the
 /// bundle file, relative to `base`).
 ///
-/// `commit` is the latest commit that changed anything below `base` other
-/// than `exclude`, so committing the bundle does not make it outdated.
+/// `commit` is the latest commit along `--first-parent` that changed
+/// anything below `base` other than `exclude`, so committing the bundle does
+/// not make it outdated. `--first-parent` keeps it on the current branch:
+/// after a merge it is the merge commit, not a commit of the merged branch.
 /// Outside Git the result is `(None, false)`.
 // REQ: LLR-0045
 pub fn git_state(base: &Path, exclude: Option<&str>) -> Result<(Option<String>, bool)> {
@@ -90,7 +92,7 @@ pub fn git_state(base: &Path, exclude: Option<&str>) -> Result<(Option<String>, 
     status_args.extend(&pathspec);
     let dirty = !crate::diff::git(base, &status_args)?.is_empty();
 
-    let mut log_args = vec!["log", "-1", "--format=%H", "--"];
+    let mut log_args = vec!["log", "-1", "--first-parent", "--format=%H", "--"];
     log_args.extend(&pathspec);
     let commit = crate::diff::git(base, &log_args)
         .ok()
