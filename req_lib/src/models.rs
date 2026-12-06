@@ -262,7 +262,7 @@ impl std::fmt::Display for Requirement {
 }
 
 /// Coverage statistics for a set of requirements
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
     /// Total HLR count
     pub hlr_total: usize,

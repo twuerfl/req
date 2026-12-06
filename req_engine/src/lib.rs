@@ -32,6 +32,7 @@
 pub mod adapter;
 pub mod ai_import;
 pub mod audit;
+pub mod bundle;
 pub mod cache;
 pub mod config;
 pub mod diff;
