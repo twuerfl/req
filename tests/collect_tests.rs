@@ -250,7 +250,7 @@ fn broken_chains_are_rejected() {
         "refines SYS:HLR-0099, which does not exist",
     );
     rejected(
-        original.replace("\"bundle_version\": 2", "\"bundle_version\": 1"),
+        original.replace("\"bundle_version\": 3", "\"bundle_version\": 1"),
         "unsupported bundle_version 1",
     );
     fs::write(&bundle, original).unwrap();

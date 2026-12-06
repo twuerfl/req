@@ -25,8 +25,9 @@ pub use audit::{
     TrivialityFinding, TrivialityPattern, TrivialityReport,
 };
 pub use bundle::{
-    BUNDLE_VERSION, BundleCodeRef, BundleDownstream, BundleEvidence, BundleRequirement,
-    BundleUpstream, DeepCoverage, MissingPath, MissingReason, TraceBundle,
+    ApprovalEvidence, ApprovalFinding, ApprovalRange, ApprovedChange, BUNDLE_VERSION,
+    BundleCodeRef, BundleDownstream, BundleEvidence, BundleRequirement, BundleUpstream,
+    DeepCoverage, HostChange, MissingPath, MissingReason, RangeCommit, Review, TraceBundle,
 };
 pub use models::{
     AiExport, CodeRef, Coverage, KindDef, KindRole, KindSet, KindSpec, KindSpecRole, Link,

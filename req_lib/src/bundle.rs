@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Current trace bundle format version.
-pub const BUNDLE_VERSION: u32 = 2;
+pub const BUNDLE_VERSION: u32 = 3;
 
 /// A node's trace bundle as written by `req publish`.
 // REQ: LLR-0045
@@ -44,6 +44,9 @@ pub struct TraceBundle {
     pub requirements: Vec<BundleRequirement>,
     /// Coverage figures of the node.
     pub coverage: Coverage,
+    /// Approval evidence for the published commit range (LLR-0047).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<ApprovalEvidence>,
 }
 
 /// One upstream baseline (from `.req/upstream.lock`).
@@ -172,4 +175,121 @@ pub struct BundleCodeRef {
     pub line_end: Option<usize>,
     /// Function or symbol name, if known.
     pub symbol: Option<String>,
+}
+
+/// Approval evidence for a commit range (LLR-0047).
+// REQ: LLR-0047
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalEvidence {
+    /// Host kind (`github` or `gitlab`).
+    pub host: String,
+    /// Repository path on the host (`owner/name`, `group/project`).
+    pub repository: String,
+    /// First commit excluded from the range (the previous bundle's commit).
+    pub from: Option<String>,
+    /// Last commit of the range (the bundle's commit).
+    pub to: String,
+    /// One entry per first-parent commit of the range, in commit order.
+    #[serde(default)]
+    pub changes: Vec<ApprovedChange>,
+}
+
+/// One merged change with its approvals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedChange {
+    /// First-parent commit on the published branch.
+    pub commit: String,
+    /// Pull/merge request (`#15`, `!15`), `None` for a direct push.
+    pub change: Option<String>,
+    /// Request title, or the commit subject for a direct push.
+    pub title: String,
+    /// Author of the request (or of the commit for a direct push).
+    pub author: Option<String>,
+    /// Users whose approval stands, sorted.
+    #[serde(default)]
+    pub approvers: Vec<String>,
+    /// User who merged the request.
+    pub merged_by: Option<String>,
+    /// Merge time as reported by the host.
+    pub merged_at: Option<String>,
+    /// Problems found, sorted.
+    #[serde(default)]
+    pub findings: Vec<ApprovalFinding>,
+}
+
+/// A problem with the approval of a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalFinding {
+    /// No merged pull/merge request (direct push).
+    NoReview,
+    /// No approval at all.
+    NotApproved,
+    /// Approved only by its own author.
+    SelfApproved,
+}
+
+impl ApprovalFinding {
+    /// Human-readable form (`"self-approved"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ApprovalFinding::NoReview => "no review (direct push)",
+            ApprovalFinding::NotApproved => "not approved",
+            ApprovalFinding::SelfApproved => "self-approved",
+        }
+    }
+}
+
+/// The commits whose approvals are to be fetched (LLR-0047).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRange {
+    /// Excluded start (`None`: from the first commit).
+    pub from: Option<String>,
+    /// Included end.
+    pub to: String,
+    /// First-parent commits of the range, oldest first.
+    pub commits: Vec<RangeCommit>,
+}
+
+/// One commit of an [`ApprovalRange`], with data from local Git.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RangeCommit {
+    /// Full commit hash.
+    pub commit: String,
+    /// Commit subject.
+    pub subject: String,
+    /// Commit author name.
+    pub author: String,
+}
+
+/// Raw data the host adapter found for one commit (LLR-0047).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostChange {
+    /// The commit.
+    pub commit: String,
+    /// The merged request (`#15`, `!15`), if any.
+    pub change: Option<String>,
+    /// Request title or commit subject.
+    pub title: String,
+    /// Request author (or commit author without a request).
+    pub author: Option<String>,
+    /// Reviews in the order the host reports them.
+    #[serde(default)]
+    pub reviews: Vec<Review>,
+    /// User who merged the request.
+    pub merged_by: Option<String>,
+    /// Merge time as reported by the host.
+    pub merged_at: Option<String>,
+}
+
+/// One review event: `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`,
+/// `COMMENTED` (GitHub states; GitLab approvals map to `APPROVED`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    /// Reviewer.
+    pub user: String,
+    /// Review state.
+    pub state: String,
 }

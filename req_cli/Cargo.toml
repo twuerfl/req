@@ -10,6 +10,8 @@ path = "src/main.rs"
 [dependencies]
 # Engine — all business logic
 req_engine = { path = "../req_engine" }
+# Git host adapters (network via gh/glab) — outside the qualified core
+req_host = { path = "../req_host" }
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive", "color", "suggestions"] }

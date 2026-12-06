@@ -15,6 +15,7 @@ members = [
     "req_lib",
     "req_engine",
     "req_mcp",
+    "req_host",
 ]
 exclude = [
     "tests/fixtures/coverage_fixture",
@@ -35,6 +36,7 @@ req_engine = { path = "req_engine" }
 req_lib = { path = "req_lib" }
 req_cli = { path = "req_cli" }
 req_mcp = { path = "req_mcp" }
+req_host = { path = "req_host" }
 rmcp = { version = "1.2", features = ["server", "macros"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = "1"

@@ -1,0 +1,11 @@
+[package]
+name = "req_host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Git host adapters (GitHub, GitLab) for req approval evidence — outside the qualified core"
+
+[dependencies]
+# Types and local evaluation only; network access happens through `gh` / `glab`.
+req_engine = { path = "../req_engine" }
+serde_json = "1"
