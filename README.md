@@ -261,6 +261,29 @@ and unqualified IDs keep working. References to other namespaces (e.g.
 known. With a `project_id`, exports (JSON, Markdown, AI context, ReqIF) write
 every local ID qualified; importing them again yields the local IDs.
 
+## Upstream Baselines (experimental)
+
+A component can trace to the requirements of the level above. Declare the
+upstream (a local path: submodule, subtree or CI checkout) in
+`.req/config.toml`; the upstream must declare the matching `project_id`:
+
+```toml
+project_id = "BMS"
+
+[[upstream]]
+id     = "SYS"
+source = "../system-reqs"
+```
+
+`req pull` copies the upstream's approved and deprecated requirements byte for
+byte into `requirements/external/SYS/` and records the upstream commit and a
+BLAKE3 hash per file in `.req/upstream.lock`. Commit both. Local requirements
+can then use `parent: SYS:HLR-0001`; when a later pull changes that
+requirement, its local children become suspect. `req check` fails if
+`requirements/external/` no longer matches the lock, and external requirements
+are read-only. `req pull` refuses an upstream with uncommitted changes unless
+`--allow-dirty` is given, and never accesses the network.
+
 ## Suspect Links
 
 When a child is created or imported, `req` records the content hash of each

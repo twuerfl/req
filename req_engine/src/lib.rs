@@ -42,6 +42,7 @@ pub mod provenance;
 pub mod scanner;
 pub mod suspect;
 pub mod trace;
+pub mod upstream;
 
 pub use engine::{MigrateResult, ReqEngine, ScanResult};
 pub use error::{Error, Result};

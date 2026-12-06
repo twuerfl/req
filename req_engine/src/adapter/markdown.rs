@@ -424,6 +424,41 @@ impl MarkdownAdapter {
     }
 }
 
+impl MarkdownAdapter {
+    /// Parse every requirement file below `dir`, skipping hidden files and the
+    /// subtree `exclude` (e.g. `requirements/external`, LLR-0044). Files that
+    /// fail to parse are reported on stderr and skipped.
+    // REQ: LLR-0044
+    pub fn read_tree(&self, dir: &Path, exclude: Option<&Path>) -> Vec<Requirement> {
+        let mut requirements = Vec::new();
+        for entry in walkdir::WalkDir::new(dir)
+            .follow_links(true)
+            .into_iter()
+            .filter_entry(|e| exclude.is_none_or(|x| e.path() != x))
+            .filter_map(|e| e.ok())
+        {
+            let path = entry.path();
+            if path.extension().map(|e| e == "md").unwrap_or(false) {
+                if path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().starts_with('.'))
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+
+                match self.parse_file(path) {
+                    Ok(req) => requirements.push(req),
+                    Err(e) => {
+                        eprintln!("Warning: Failed to parse {}: {}", path.display(), e);
+                    }
+                }
+            }
+        }
+        requirements
+    }
+}
+
 impl Default for MarkdownAdapter {
     fn default() -> Self {
         Self::new()
@@ -442,29 +477,7 @@ impl RequirementAdapter for MarkdownAdapter {
             let req = self.parse_file(source)?;
             requirements.push(req);
         } else if source.is_dir() {
-            for entry in walkdir::WalkDir::new(source)
-                .follow_links(true)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false) {
-                    if path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().starts_with('.'))
-                        .unwrap_or(true)
-                    {
-                        continue;
-                    }
-
-                    match self.parse_file(path) {
-                        Ok(req) => requirements.push(req),
-                        Err(e) => {
-                            eprintln!("Warning: Failed to parse {}: {}", path.display(), e);
-                        }
-                    }
-                }
-            }
+            requirements = self.read_tree(source, None);
         }
 
         Ok(requirements)

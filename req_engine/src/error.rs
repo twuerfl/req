@@ -61,4 +61,7 @@ pub enum Error {
 
     #[error("Git error: {0}")]
     Git(String),
+
+    #[error("'{0}' belongs to an upstream baseline and is read-only")]
+    ReadOnly(String),
 }

@@ -129,7 +129,7 @@ pub fn validate_ref(git_ref: &str) -> Result<()> {
 }
 
 /// Run a read-only `git` subcommand in `dir` and return its stdout.
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -180,7 +180,8 @@ pub fn requirements_at_ref(
         let hidden = Path::new(&file)
             .file_name()
             .is_none_or(|n| n.to_string_lossy().starts_with('.'));
-        if !file.ends_with(".md") || hidden {
+        let external = file.starts_with(&format!("{}/", crate::upstream::EXTERNAL_DIR));
+        if !file.ends_with(".md") || hidden || external {
             continue;
         }
         let blob = git(req_dir, &["show", &format!("{git_ref}:./{file}")])?;
