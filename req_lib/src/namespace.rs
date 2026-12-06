@@ -1,0 +1,77 @@
+//! Namespaced requirement IDs (`<project_id>:<ID>`, LLR-0043).
+//!
+//! Pure string functions; the local namespace is always passed explicitly.
+
+use crate::models::Requirement;
+
+/// `true` if `ns` is a valid namespace: an uppercase ASCII letter followed by
+/// uppercase letters, digits or `_`.
+// REQ: LLR-0043
+pub fn is_valid_namespace(ns: &str) -> bool {
+    let mut chars = ns.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Split `NS:ID` into `(Some("NS"), "ID")`; anything else is `(None, id)`.
+// REQ: LLR-0043
+pub fn split_namespace(id: &str) -> (Option<&str>, &str) {
+    match id.split_once(':') {
+        Some((ns, local)) if is_valid_namespace(ns) && !local.is_empty() => (Some(ns), local),
+        _ => (None, id),
+    }
+}
+
+/// The namespace of `id` if it is qualified with a namespace other than `local`.
+// REQ: LLR-0043
+pub fn foreign_namespace<'a>(id: &'a str, local: Option<&str>) -> Option<&'a str> {
+    match split_namespace(id) {
+        (Some(ns), _) if Some(ns) != local => Some(ns),
+        _ => None,
+    }
+}
+
+/// Reduce an ID qualified with the local namespace to the plain local ID.
+/// Unqualified IDs and foreign namespaces are returned unchanged.
+// REQ: LLR-0043
+pub fn canonical_id(id: &str, local: Option<&str>) -> String {
+    match split_namespace(id) {
+        (Some(ns), rest) if Some(ns) == local => rest.to_string(),
+        _ => id.to_string(),
+    }
+}
+
+/// Qualify an unqualified ID with the local namespace (if any).
+// REQ: LLR-0043
+pub fn qualify_id(id: &str, local: Option<&str>) -> String {
+    match (local, split_namespace(id)) {
+        (Some(ns), (None, _)) => format!("{ns}:{id}"),
+        _ => id.to_string(),
+    }
+}
+
+fn map_ids(req: &mut Requirement, f: impl Fn(&str) -> String) {
+    req.id = f(&req.id);
+    let parents: Vec<String> = req.parents().into_iter().map(&f).collect();
+    req.set_parents(parents);
+    req.parent_hashes = std::mem::take(&mut req.parent_hashes)
+        .into_iter()
+        .map(|(k, v)| (f(&k), v))
+        .collect();
+}
+
+/// Apply [`canonical_id`] to the ID, parents and `parent_hashes` keys.
+// REQ: LLR-0043
+pub fn canonicalize_requirement(req: &mut Requirement, local: Option<&str>) {
+    if local.is_some() {
+        map_ids(req, |id| canonical_id(id, local));
+    }
+}
+
+/// Apply [`qualify_id`] to the ID, parents and `parent_hashes` keys.
+// REQ: LLR-0043
+pub fn qualify_requirement(req: &mut Requirement, local: Option<&str>) {
+    if local.is_some() {
+        map_ids(req, |id| qualify_id(id, local));
+    }
+}

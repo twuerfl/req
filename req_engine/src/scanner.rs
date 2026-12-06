@@ -57,11 +57,18 @@ pub struct CodeScanner {
     end_req_regex: Regex,
 }
 
-/// Regex matching the IDs of `kinds`, e.g. `(HLR|LLR|TST)-(\d+)`.
+/// An ID in a tag, optionally qualified with a namespace (LLR-0043).
+const TAG_ID: &str = r"(?:[A-Z][A-Z0-9_]*:)?[A-Z]+-\d+";
+
+/// Regex matching the IDs of `kinds` (e.g. `(?:HLR|LLR|TST)-\d+`) and any
+/// namespaced ID.
 // REQ: LLR-0038
+// REQ: LLR-0043
 fn id_pattern(kinds: &[RequirementType]) -> String {
     let prefixes: Vec<String> = kinds.iter().map(|k| regex::escape(k.id_prefix())).collect();
-    format!(r"({})-(\d+)", prefixes.join("|"))
+    // Qualified IDs (`<project_id>:<ID>`, LLR-0043) are accepted with any
+    // kind prefix, since a foreign project may define other kinds.
+    format!(r"[A-Z][A-Z0-9_]*:[A-Z]+-\d+|(?:{})-\d+", prefixes.join("|"))
 }
 
 impl CodeScanner {
@@ -74,16 +81,17 @@ impl CodeScanner {
     // REQ: LLR-0039
     pub fn with_kinds(kinds: &KindSet) -> Self {
         Self {
-            req_regex: Regex::new(r"REQ:\s*([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)")
+            req_regex: Regex::new(&format!(r"REQ:\s*({TAG_ID}(?:\s*,\s*{TAG_ID})*)"))
                 .expect("Invalid REQ regex"),
-            verifies_regex: Regex::new(r"VERIFIES:\s*([A-Z]+-\d+(?:\s*,\s*[A-Z]+-\d+)*)")
+            verifies_regex: Regex::new(&format!(r"VERIFIES:\s*({TAG_ID}(?:\s*,\s*{TAG_ID})*)"))
                 .expect("Invalid VERIFIES regex"),
-            criterion_regex: Regex::new(r"CRITERION:\s*([A-Z]+-\d+)\s*#(\d+)")
+            criterion_regex: Regex::new(&format!(r"CRITERION:\s*({TAG_ID})\s*#(\d+)"))
                 .expect("Invalid CRITERION regex"),
             id_regex: Regex::new(&id_pattern(kinds.kinds())).expect("Invalid ID regex"),
-            begin_req_regex: Regex::new(r"BEGIN-REQ:\s*([A-Z]+-\d+)")
+            begin_req_regex: Regex::new(&format!(r"BEGIN-REQ:\s*({TAG_ID})"))
                 .expect("Invalid BEGIN-REQ regex"),
-            end_req_regex: Regex::new(r"END-REQ:\s*([A-Z]+-\d+)").expect("Invalid END-REQ regex"),
+            end_req_regex: Regex::new(&format!(r"END-REQ:\s*({TAG_ID})"))
+                .expect("Invalid END-REQ regex"),
         }
     }
 
