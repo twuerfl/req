@@ -1,0 +1,129 @@
+//! Trace bundles: `req publish` (LLR-0045, experimental).
+//!
+//! A bundle reports a node's requirements, code references and evidence to
+//! the level above. Rendering is deterministic: equal repository state yields
+//! byte-identical output. Git is used only through local, read-only commands.
+
+use crate::error::{Error, Result};
+use req_lib::{BUNDLE_VERSION, TraceBundle};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Default output path of the bundle of namespace `ns`.
+pub fn default_path(base: &Path, ns: &str) -> PathBuf {
+    base.join(".req").join("bundle").join(format!("{ns}.json"))
+}
+
+/// Serialise a bundle: pretty JSON in schema field order, one final newline.
+// REQ: LLR-0045
+pub fn render(bundle: &TraceBundle) -> Result<String> {
+    Ok(format!("{}\n", serde_json::to_string_pretty(bundle)?))
+}
+
+/// Read a bundle file; returns the bundle and the BLAKE3 hash of its bytes.
+// REQ: LLR-0045
+pub fn read_bundle(path: &Path) -> Result<(TraceBundle, String)> {
+    let bytes = fs::read(path)
+        .map_err(|e| Error::Config(format!("cannot read trace bundle {}: {e}", path.display())))?;
+    let hash = crate::upstream::file_hash(&bytes);
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| Error::Parse(format!("trace bundle {}: {e}", path.display())))?;
+    let version = value.get("bundle_version").and_then(|v| v.as_u64());
+    if version != Some(u64::from(BUNDLE_VERSION)) {
+        return Err(Error::Parse(format!(
+            "trace bundle {}: unsupported bundle_version {} (expected {BUNDLE_VERSION})",
+            path.display(),
+            version.map_or("missing".to_string(), |v| v.to_string())
+        )));
+    }
+    let bundle = serde_json::from_value(value)
+        .map_err(|e| Error::Parse(format!("trace bundle {}: {e}", path.display())))?;
+    Ok((bundle, hash))
+}
+
+/// Title or text with normalised line endings and trimmed whitespace, so the
+/// bundle does not depend on the checkout's line-ending conversion.
+pub fn normalise_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
+}
+
+/// `path` relative to `base` with `/` separators, or `None` if it lies
+/// outside `base`.
+pub fn relative_to(base: &Path, path: &Path) -> Option<String> {
+    let base = std::path::absolute(base).ok()?;
+    let path = std::path::absolute(path).ok()?;
+    let rel = path.strip_prefix(&base).ok()?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Commit and dirty state of the project at `base`, ignoring `exclude` (the
+/// bundle file, relative to `base`).
+///
+/// `commit` is the latest commit that changed anything below `base` other
+/// than `exclude`, so committing the bundle does not make it outdated.
+/// Outside Git the result is `(None, false)`.
+// REQ: LLR-0045
+pub fn git_state(base: &Path, exclude: Option<&str>) -> Result<(Option<String>, bool)> {
+    if crate::diff::git(base, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Ok((None, false));
+    }
+    let exclude = exclude.map(|e| format!(":(exclude){e}"));
+    let mut pathspec = vec!["."];
+    pathspec.extend(exclude.as_deref());
+
+    let mut status_args = vec!["status", "--porcelain", "--untracked-files=all", "--"];
+    status_args.extend(&pathspec);
+    let dirty = !crate::diff::git(base, &status_args)?.is_empty();
+
+    let mut log_args = vec!["log", "-1", "--format=%H", "--"];
+    log_args.extend(&pathspec);
+    let commit = crate::diff::git(base, &log_args)
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        .filter(|c| !c.is_empty());
+    Ok((commit, dirty))
+}
+
+/// Options of `req publish`.
+#[derive(Debug, Clone, Default)]
+pub struct PublishOptions {
+    /// Output file; default [`default_path`].
+    pub output: Option<PathBuf>,
+    /// Evidence files referenced by hash (e.g. test reports).
+    pub evidence: Vec<PathBuf>,
+    /// Publish despite uncommitted changes (recorded as `dirty`).
+    pub allow_dirty: bool,
+}
+
+/// Outcome of `req publish`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PublishResult {
+    /// Written file.
+    pub path: PathBuf,
+    /// BLAKE3 hash of the written bundle.
+    pub hash: String,
+    /// `true` if the file already had exactly this content.
+    pub unchanged: bool,
+    /// Namespace of the bundle.
+    pub project_id: String,
+    /// Recorded commit.
+    pub commit: Option<String>,
+    /// Recorded dirty flag.
+    pub dirty: bool,
+    /// Number of requirements in the bundle.
+    pub requirements: usize,
+    /// Upstream namespaces in the hash chain.
+    pub upstream: Vec<String>,
+    /// Downstream namespaces referenced by hash.
+    pub downstream: Vec<String>,
+    /// Number of evidence files.
+    pub evidence: usize,
+}

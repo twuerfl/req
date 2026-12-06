@@ -13,6 +13,7 @@
 #![warn(missing_docs)]
 
 pub mod audit;
+pub mod bundle;
 pub mod kinds;
 pub mod models;
 pub mod namespace;
@@ -22,6 +23,10 @@ pub use audit::{
     CriterionStatus, FindingSeverity, IndependenceResult, IndependenceViolation,
     IndependenceWarning, LineCoverageScore, MutationReport, MutationScore, SourceSpan,
     TrivialityFinding, TrivialityPattern, TrivialityReport,
+};
+pub use bundle::{
+    BUNDLE_VERSION, BundleCodeRef, BundleDownstream, BundleEvidence, BundleRequirement,
+    BundleUpstream, TraceBundle,
 };
 pub use models::{
     AiExport, CodeRef, Coverage, KindDef, KindRole, KindSet, KindSpec, KindSpecRole, Link,

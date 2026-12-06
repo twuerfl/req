@@ -35,6 +35,10 @@ pub struct Config {
     /// experimental).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream: Vec<UpstreamSpec>,
+    /// Downstream nodes whose trace bundles `req publish` references
+    /// (LLR-0045, experimental).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub downstream: Vec<DownstreamSpec>,
 }
 
 /// One `[[upstream]]` entry of `.req/config.toml` (LLR-0044).
@@ -45,6 +49,17 @@ pub struct UpstreamSpec {
     pub id: String,
     /// Local path of the upstream project (relative to the project root).
     pub source: String,
+}
+
+/// One `[[downstream]]` entry of `.req/config.toml` (LLR-0045).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DownstreamSpec {
+    /// Namespace of the downstream; must equal its bundle's `project_id`.
+    pub id: String,
+    /// Local path of the downstream's trace bundle (relative to the project
+    /// root).
+    pub bundle: String,
 }
 
 fn default_source_dirs() -> Vec<String> {
@@ -70,6 +85,7 @@ impl Default for Config {
             kinds: Vec::new(),
             project_id: None,
             upstream: Vec::new(),
+            downstream: Vec::new(),
         }
     }
 }
@@ -144,6 +160,35 @@ impl Config {
             }
         }
         Ok(&self.upstream)
+    }
+
+    /// The validated `[[downstream]]` entries.
+    // REQ: LLR-0045
+    pub fn downstreams(&self) -> Result<&[DownstreamSpec]> {
+        let local = self.namespace()?;
+        let mut seen = std::collections::BTreeSet::new();
+        for down in &self.downstream {
+            let problem = if !req_lib::namespace::is_valid_namespace(&down.id) {
+                Some("is not a valid namespace")
+            } else if Some(down.id.as_str()) == local {
+                Some("equals the local project_id")
+            } else if self.upstream.iter().any(|u| u.id == down.id) {
+                Some("is also declared as [[upstream]]")
+            } else if !seen.insert(down.id.as_str()) {
+                Some("is declared twice")
+            } else if down.bundle.trim().is_empty() {
+                Some("has an empty bundle path")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(Error::Config(format!(
+                    "invalid [[downstream]] '{}' in .req/config.toml: {problem}",
+                    down.id
+                )));
+            }
+        }
+        Ok(&self.downstream)
     }
 
     /// Get the requirements directory path

@@ -224,6 +224,19 @@ pub enum Commands {
         #[arg(long)]
         allow_dirty: bool,
     },
+
+    /// Write this project's trace bundle for the level above (experimental)
+    Publish {
+        /// Output file (default: .req/bundle/<project_id>.json)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Evidence file (e.g. a test report) to reference by hash; repeatable
+        #[arg(long)]
+        evidence: Vec<PathBuf>,
+        /// Publish despite uncommitted changes (recorded in the bundle)
+        #[arg(long)]
+        allow_dirty: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -351,6 +364,11 @@ impl Cli {
             } => self.cmd_remove(&base, id, *cache_only, *force, *yes),
             Commands::Confirm { id, all } => self.cmd_confirm(&base, id.as_deref(), *all),
             Commands::Pull { id, allow_dirty } => self.cmd_pull(&base, id.as_deref(), *allow_dirty),
+            Commands::Publish {
+                output,
+                evidence,
+                allow_dirty,
+            } => self.cmd_publish(&base, output.clone(), evidence.clone(), *allow_dirty),
         };
 
         match result {
@@ -460,6 +478,51 @@ impl Cli {
         {
             println!("Run `req check` to see local requirements affected by the update.");
         }
+        Ok(())
+    }
+
+    fn cmd_publish(
+        &self,
+        base: &std::path::Path,
+        output: Option<PathBuf>,
+        evidence: Vec<PathBuf>,
+        allow_dirty: bool,
+    ) -> anyhow::Result<()> {
+        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let r = engine.publish(&req_engine::bundle::PublishOptions {
+            output,
+            evidence,
+            allow_dirty,
+        })?;
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            return Ok(());
+        }
+        let commit = r
+            .commit
+            .as_deref()
+            .map_or("no git".to_string(), |c| c.chars().take(12).collect());
+        println!(
+            "{} {}: {} requirements ({}{}) -> {}{}",
+            "✓".green(),
+            r.project_id,
+            r.requirements,
+            commit,
+            if r.dirty { ", dirty" } else { "" },
+            r.path.display(),
+            if r.unchanged { " (unchanged)" } else { "" }
+        );
+        println!("  bundle:     {}", r.hash);
+        let list = |ids: &[String]| {
+            if ids.is_empty() {
+                "-".to_string()
+            } else {
+                ids.join(", ")
+            }
+        };
+        println!("  upstream:   {}", list(&r.upstream));
+        println!("  downstream: {}", list(&r.downstream));
+        println!("  evidence:   {} file(s)", r.evidence);
         Ok(())
     }
 

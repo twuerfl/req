@@ -100,6 +100,8 @@ req gaps
 | `impact <ID>` | Impact analysis — what else is affected by this change |
 | `remove <ID>` | Remove a requirement file and purge its cache entries |
 | `confirm <ID>\|--all` | Re-confirm parent links after a parent changed (clears suspect links) |
+| `pull [ID]` | Pull upstream baselines into `requirements/external/` (experimental) |
+| `publish` | Write the trace bundle for the level above (experimental) |
 | `migrate` | Upgrade requirement files to the current schema version |
 | `check-provenance` | Validate that all requirements have `tool_version` provenance |
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
@@ -144,8 +146,11 @@ Context Protocol (stdio transport). Configure it in `.mcp.json`:
 }
 ```
 
-Available MCP tools: `req_scan`, `req_list`, `req_trace`, `req_coverage`, `req_gaps`,
-`req_check`, `req_impact`, `req_export`, `req_audit_coverage`.
+Available MCP tools: `req_init`, `req_scan`, `req_list`, `req_create_requirement`,
+`req_remove`, `req_import`, `req_import_ai`, `req_export`, `req_trace`, `req_impact`,
+`req_coverage`, `req_gaps`, `req_check`, `req_check_provenance`, `req_diff`,
+`req_confirm`, `req_migrate`, `req_pull`, `req_publish` and the `req_audit_*` tools
+(`triviality`, `criteria`, `mutation`, `coverage`, `export_context`, `independence`).
 
 ---
 
@@ -283,6 +288,36 @@ requirement, its local children become suspect. `req check` fails if
 `requirements/external/` no longer matches the lock, and external requirements
 are read-only. `req pull` refuses an upstream with uncommitted changes unless
 `--allow-dirty` is given, and never accesses the network.
+
+## Trace Bundles (experimental)
+
+`req publish` reports a project's requirements and evidence to the level
+above as a deterministic JSON file, by default `.req/bundle/<project_id>.json`:
+
+```bash
+req publish                                   # requires project_id
+req publish --evidence target/junit.xml       # reference test reports by hash
+req -f json publish                           # summary for CI
+```
+
+The bundle contains every local requirement (qualified ID, kind, status,
+title, text, content hash, parents with the recorded parent hashes, code
+references and the files verifying it), the coverage figures, the commit, the
+baseline hash of every pulled upstream and, per `[[downstream]]` entry, the
+BLAKE3 hash of that node's bundle:
+
+```toml
+[[downstream]]
+id     = "CELL"
+bundle = "../cell-sw/.req/bundle/CELL.json"
+```
+
+The same repository state always produces the same bytes (no timestamps,
+sorted content, `/` paths, normalised line endings). `commit` is the latest
+commit that changed anything other than the bundle file, so the bundle can be
+committed and stays current. `req publish` refuses uncommitted changes unless
+`--allow-dirty` is given, and refuses an upstream baseline that does not match
+`.req/upstream.lock`. A bundle is referenced by the BLAKE3 hash of its file.
 
 ## Suspect Links
 

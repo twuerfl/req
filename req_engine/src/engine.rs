@@ -59,6 +59,7 @@ impl ReqEngine {
         let kinds = config.kind_set()?;
         config.namespace()?;
         config.upstreams()?;
+        config.downstreams()?;
         let mut cache = Cache::open(&config.cache_path(base), busy_timeout_ms)?;
         cache.set_kinds(kinds);
 
@@ -561,6 +562,191 @@ impl ReqEngine {
             }
         }
         Ok(())
+    }
+
+    // ── Trace bundles ─────────────────────────────────────────────────────────
+
+    /// Write this node's trace bundle (LLR-0045, experimental).
+    ///
+    /// Requires `project_id`, an upstream baseline that matches the lock, and
+    /// (in Git) a clean working tree unless `allow_dirty` is set. The project
+    /// is rescanned first, so the bundle depends only on the repository state.
+    // REQ: LLR-0045
+    pub fn publish(
+        &self,
+        opts: &crate::bundle::PublishOptions,
+    ) -> Result<crate::bundle::PublishResult> {
+        use crate::bundle::{normalise_text, relative_to};
+        use req_lib::{
+            BUNDLE_VERSION, BundleCodeRef, BundleDownstream, BundleEvidence, BundleRequirement,
+            BundleUpstream, TraceBundle,
+        };
+
+        let ns = self.namespace().ok_or_else(|| {
+            Error::Config("req publish needs a project_id in .req/config.toml".to_string())
+        })?;
+        let ns = ns.to_string();
+
+        // Upstream hash chain: the baseline must match the lock exactly.
+        let req_dir = self.config.requirements_path(&self.base);
+        let problems: Vec<String> =
+            crate::upstream::verify(&self.base, &req_dir, self.config.upstreams()?)
+                .into_iter()
+                .map(|(_, msg)| msg)
+                .collect();
+        if !problems.is_empty() {
+            return Err(Error::Config(format!(
+                "upstream baseline is not consistent (run `req check`): {}",
+                problems.join("; ")
+            )));
+        }
+        let mut upstream: Vec<BundleUpstream> = self
+            .upstream_lock()?
+            .upstream
+            .into_iter()
+            .map(|u| BundleUpstream {
+                id: u.id,
+                commit: u.commit,
+                dirty: u.dirty,
+                baseline: u.baseline,
+            })
+            .collect();
+        upstream.sort_by(|a, b| a.id.cmp(&b.id));
+
+        // Downstream bundles: referenced by the hash of their file.
+        let mut downstream = Vec::new();
+        for spec in self.config.downstreams()? {
+            let (bundle, hash) = crate::bundle::read_bundle(&self.base.join(&spec.bundle))?;
+            if bundle.project_id != spec.id {
+                return Err(Error::Config(format!(
+                    "downstream '{}': bundle {} is for project_id \"{}\"",
+                    spec.id, spec.bundle, bundle.project_id
+                )));
+            }
+            downstream.push(BundleDownstream {
+                id: spec.id.clone(),
+                bundle: hash,
+                commit: bundle.commit,
+            });
+        }
+        downstream.sort_by(|a, b| a.id.cmp(&b.id));
+
+        // Evidence files: referenced, not evaluated.
+        let mut evidence = Vec::new();
+        for file in &opts.evidence {
+            let bytes = std::fs::read(file).map_err(|e| {
+                Error::Config(format!("cannot read evidence {}: {e}", file.display()))
+            })?;
+            let path = relative_to(&self.base, file).unwrap_or_else(|| {
+                file.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            evidence.push(BundleEvidence {
+                path,
+                hash: crate::upstream::file_hash(&bytes),
+            });
+        }
+        evidence.sort_by(|a, b| a.path.cmp(&b.path));
+        evidence.dedup();
+
+        let output = opts
+            .output
+            .clone()
+            .unwrap_or_else(|| crate::bundle::default_path(&self.base, &ns));
+        let (commit, dirty) =
+            crate::bundle::git_state(&self.base, relative_to(&self.base, &output).as_deref())?;
+        if dirty && !opts.allow_dirty {
+            return Err(Error::Git(
+                "the project has uncommitted changes; commit them or use --allow-dirty".to_string(),
+            ));
+        }
+
+        self.scan(None, true)?;
+        let graph = self.graph()?;
+        let rel = |p: &Path| normalize_path(p, &self.base).to_string_lossy().into_owned();
+        let mut requirements: Vec<BundleRequirement> = local_requirements(&graph)
+            .into_iter()
+            .map(|req| {
+                let hash = crate::suspect::content_hash(&req);
+                let mut code_refs: Vec<BundleCodeRef> = graph
+                    .code_refs
+                    .get(&req.id)
+                    .into_iter()
+                    .flatten()
+                    .map(|c| BundleCodeRef {
+                        file: rel(&c.file),
+                        line: c.line,
+                        line_end: c.line_end,
+                        symbol: c.symbol.clone(),
+                    })
+                    .collect();
+                code_refs.sort();
+                code_refs.dedup();
+                let mut verified_in: Vec<String> = graph
+                    .links
+                    .iter()
+                    .filter(|l| l.link_type == LinkType::Verifies && l.target == req.id)
+                    .map(|l| rel(Path::new(&l.source)))
+                    .collect();
+                verified_in.sort();
+                verified_in.dedup();
+
+                let mut q = req.clone();
+                req_lib::namespace::qualify_requirement(&mut q, Some(&ns));
+                let parents = q
+                    .parents()
+                    .into_iter()
+                    .map(|p| (p.to_string(), q.parent_hashes.get(p).cloned()))
+                    .collect();
+                BundleRequirement {
+                    id: q.id.clone(),
+                    kind: req.req_type.def().prefix.to_string(),
+                    status: req.status.as_str().to_string(),
+                    title: normalise_text(&req.title),
+                    text: normalise_text(&req.text),
+                    hash,
+                    parents,
+                    code_refs,
+                    verified_in,
+                }
+            })
+            .collect();
+        requirements.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let bundle = TraceBundle {
+            bundle_version: BUNDLE_VERSION,
+            project_id: ns.clone(),
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            kinds: self.config.kinds.clone(),
+            commit: commit.clone(),
+            dirty,
+            upstream,
+            downstream,
+            evidence,
+            requirements,
+            coverage: self.coverage()?,
+        };
+        let content = crate::bundle::render(&bundle)?;
+        let unchanged = std::fs::read(&output).is_ok_and(|old| old == content.as_bytes());
+        if !unchanged {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&output, &content)?;
+        }
+        Ok(crate::bundle::PublishResult {
+            path: output,
+            hash: crate::upstream::file_hash(content.as_bytes()),
+            unchanged,
+            project_id: ns,
+            commit,
+            dirty,
+            requirements: bundle.requirements.len(),
+            upstream: bundle.upstream.iter().map(|u| u.id.clone()).collect(),
+            downstream: bundle.downstream.iter().map(|d| d.id.clone()).collect(),
+            evidence: bundle.evidence.len(),
+        })
     }
 
     // ── Analysis ──────────────────────────────────────────────────────────────

@@ -123,6 +123,20 @@ pub struct PullInput {
     pub allow_dirty: bool,
 }
 
+/// Input for `req_publish`
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct PublishInput {
+    /// Output file relative to the project root (default: `.req/bundle/<project_id>.json`)
+    #[serde(default)]
+    pub output: Option<String>,
+    /// Evidence files (e.g. test reports) to reference by hash, relative to the project root
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// Publish despite uncommitted changes (recorded in the bundle)
+    #[serde(default)]
+    pub allow_dirty: bool,
+}
+
 /// Input for `req_confirm`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ConfirmInput {
@@ -295,6 +309,28 @@ impl ReqServer {
         Parameters(input): Parameters<PullInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let result = self.with_engine(|e| e.pull(input.id.as_deref(), input.allow_dirty))?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &result,
+        )?)]))
+    }
+
+    /// Write the trace bundle (LLR-0045, experimental).
+    #[tool(
+        description = "Write this project's trace bundle (requirements, upstream links, code refs, coverage, commit, upstream baseline hashes, downstream bundle hashes) to .req/bundle/<project_id>.json; deterministic, no network"
+    )]
+    // REQ: LLR-0045
+    pub fn req_publish(
+        &self,
+        Parameters(input): Parameters<PublishInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self.with_engine(|e| {
+            let opts = req_engine::bundle::PublishOptions {
+                output: input.output.as_deref().map(|p| e.base.join(p)),
+                evidence: input.evidence.iter().map(|p| e.base.join(p)).collect(),
+                allow_dirty: input.allow_dirty,
+            };
+            e.publish(&opts)
+        })?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))
