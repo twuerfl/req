@@ -256,8 +256,36 @@ fn broken_chains_are_rejected() {
         ),
         "unsupported bundle_version 1",
     );
+    // The baseline claim is checked against this project's history: a
+    // forged content hash or an unknown commit is a broken hash chain.
+    let edit = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&original).unwrap();
+        f(&mut v);
+        serde_json::to_string_pretty(&v).unwrap() + "\n"
+    };
+    rejected(
+        edit(&|v| v["upstream"][0]["content"] = "0".repeat(64).into()),
+        "content hash of 'SYS' does not match commit",
+    );
+    rejected(
+        edit(&|v| v["upstream"][0]["commit"] = "0".repeat(40).into()),
+        "which is not in this repository (broken hash chain)",
+    );
+    // A pull from uncommitted changes cannot be verified: a warning only.
+    fs::write(&bundle, edit(&|v| v["upstream"][0]["dirty"] = true.into())).unwrap();
+    let r = engine(&sys).collect(None).unwrap();
+    assert!(r[0].warnings[0].contains("cannot be verified"), "{r:?}");
+    assert!(
+        messages(&sys)
+            .iter()
+            .any(|(s, m)| *s == Severity::Warning && m.contains("cannot be verified"))
+    );
+    fs::remove_file(copy_path(&sys, "COMP")).unwrap();
+    fs::remove_file(lock_path(&sys)).unwrap();
+
     fs::write(&bundle, original).unwrap();
-    engine(&sys).collect(None).unwrap();
+    let r = engine(&sys).collect(None).unwrap();
+    assert!(r[0].warnings.is_empty(), "{r:?}");
 }
 
 /// TC-0049-03 — outdated baselines and links are reported until the

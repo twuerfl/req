@@ -170,16 +170,72 @@ impl ReqEngine {
         }
         let requirements = self.local_requirement_map();
         let baseline = crate::upstream::current_baseline(&self.base, &self.config)?;
+        let verifier = |b: &req_lib::TraceBundle| self.verify_baseline_claim(ns, b);
         let local = crate::downstream::LocalNode {
             ns,
             requirements: &requirements,
             baseline: &baseline,
+            verify_claim: Some(&verifier),
         };
         specs
             .iter()
             .filter(|s| id.is_none_or(|i| s.id == i))
             .map(|s| crate::downstream::collect(&self.base, s, &local))
             .collect()
+    }
+
+    /// Check a downstream bundle's claim about this project's baseline
+    /// (LLR-0046): the content hash it records for this namespace must equal
+    /// the content hash of this project's requirements at the commit it
+    /// names. A mismatch or an unknown commit is a broken hash chain.
+    // REQ: LLR-0046
+    fn verify_baseline_claim(
+        &self,
+        ns: &str,
+        bundle: &req_lib::TraceBundle,
+    ) -> Result<crate::downstream::ClaimCheck> {
+        use crate::downstream::ClaimCheck::{Unverifiable, Verified};
+        let id = &bundle.project_id;
+        let Some(claim) = bundle.upstream.iter().find(|u| u.id == ns) else {
+            return Ok(Verified); // check_chain reports a missing entry
+        };
+        let Some(commit) = claim.commit.as_deref().filter(|_| !claim.dirty) else {
+            return Ok(Unverifiable(format!(
+                "downstream '{id}' pulled '{ns}' without a commit or from uncommitted changes; \
+                 its baseline cannot be verified"
+            )));
+        };
+        if crate::diff::git(&self.base, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+            return Ok(Unverifiable(format!(
+                "this project is not a Git repository; the baseline of downstream '{id}' \
+                 cannot be verified"
+            )));
+        }
+        let short = crate::approvals::short(commit);
+        let req_dir = self.config.requirements_path(&self.base);
+        let (reqs, _) = crate::diff::requirements_at_ref(&req_dir, commit, &self.markdown())
+            .map_err(|_| {
+                Error::Config(format!(
+                    "downstream '{id}': its baseline of '{ns}' names commit {short}, which is \
+                     not in this repository (broken hash chain)"
+                ))
+            })?;
+        let pulled: Vec<Requirement> = reqs
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    RequirementStatus::Approved | RequirementStatus::Deprecated
+                )
+            })
+            .collect();
+        if crate::upstream::content_baseline(&pulled, Some(ns)) != claim.content {
+            return Err(Error::Config(format!(
+                "downstream '{id}': its content hash of '{ns}' does not match commit {short} \
+                 (broken hash chain)"
+            )));
+        }
+        Ok(Verified)
     }
 
     /// Coverage across levels of every local requirement (LLR-0046).
@@ -762,10 +818,12 @@ impl ReqEngine {
         }
         let requirements_by_id = self.local_requirement_map();
         let baseline = crate::upstream::current_baseline(&self.base, &self.config)?;
+        let verifier = |b: &req_lib::TraceBundle| self.verify_baseline_claim(&ns, b);
         let local = crate::downstream::LocalNode {
             ns: &ns,
             requirements: &requirements_by_id,
             baseline: &baseline,
+            verify_claim: Some(&verifier),
         };
         let broken: Vec<String> = crate::downstream::verify(&self.base, configured, &local)
             .into_iter()
@@ -1073,6 +1131,7 @@ impl ReqEngine {
                 ns,
                 requirements: &requirements,
                 baseline: "",
+                verify_claim: None,
             };
             for c in &collected {
                 gaps.outdated_link.extend(
@@ -1135,10 +1194,12 @@ impl ReqEngine {
             if !configured.is_empty() || crate::downstream::lock_path(&self.base).exists() {
                 let requirements = self.local_requirement_map();
                 let baseline = crate::upstream::current_baseline(&self.base, &self.config)?;
+                let verifier = |b: &req_lib::TraceBundle| self.verify_baseline_claim(ns, b);
                 let local = crate::downstream::LocalNode {
                     ns,
                     requirements: &requirements,
                     baseline: &baseline,
+                    verify_claim: Some(&verifier),
                 };
                 for (severity, message) in crate::downstream::verify(&self.base, configured, &local)
                 {

@@ -563,6 +563,9 @@ impl Cli {
                     "!".yellow()
                 );
             }
+            for w in &r.warnings {
+                println!("  {} {w}", "!".yellow());
+            }
             for (child, parent) in &r.outdated_links {
                 println!(
                     "  {} {child} refines an outdated version of {parent}",

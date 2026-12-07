@@ -70,6 +70,9 @@ pub struct CollectResult {
     pub outdated_baseline: bool,
     /// Outdated links as `(downstream child, local parent)`.
     pub outdated_links: Vec<(String, String)>,
+    /// Remarks, e.g. a baseline claim that cannot be verified.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// A collected bundle as loaded for analysis.
@@ -117,6 +120,20 @@ fn write_lock(base: &Path, lock: &DownstreamLock) -> Result<()> {
     Ok(())
 }
 
+/// Outcome of checking a bundle's claim about the local baseline (the
+/// commit and content hash it says it was built against).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimCheck {
+    /// The content hash matches the local project at the named commit.
+    Verified,
+    /// The claim cannot be checked (e.g. pulled from uncommitted changes).
+    Unverifiable(String),
+}
+
+/// Checks a bundle's baseline claim against the local history; an error
+/// means a broken hash chain.
+pub type ClaimVerifier<'a> = &'a dyn Fn(&TraceBundle) -> Result<ClaimCheck>;
+
 /// The local view of the project a bundle is checked against.
 pub struct LocalNode<'a> {
     /// Local namespace.
@@ -126,6 +143,9 @@ pub struct LocalNode<'a> {
     /// Current content baseline of the local project
     /// ([`crate::upstream::current_baseline`]).
     pub baseline: &'a str,
+    /// Verifies a bundle's baseline claim against the local history (LLR-0046);
+    /// `None` skips the check (analysis only).
+    pub verify_claim: Option<ClaimVerifier<'a>>,
 }
 
 /// Check that `bundle` is a valid bundle of downstream `id` tracing to
@@ -210,6 +230,12 @@ pub fn collect(base: &Path, spec: &DownstreamSpec, local: &LocalNode) -> Result<
     let bundle = crate::bundle::parse_bundle(&bytes, &source)?;
     let hash = crate::upstream::file_hash(&bytes);
     check_chain(&spec.id, &bundle, local)?;
+    let mut warnings = Vec::new();
+    if let Some(verify) = local.verify_claim
+        && let ClaimCheck::Unverifiable(why) = verify(&bundle)?
+    {
+        warnings.push(why);
+    }
 
     let target = copy_path(base, &spec.id);
     let unchanged = fs::read(&target).is_ok_and(|old| old == bytes);
@@ -237,6 +263,7 @@ pub fn collect(base: &Path, spec: &DownstreamSpec, local: &LocalNode) -> Result<
         requirements: bundle.requirements.len(),
         outdated_baseline: outdated_baseline(&bundle, local),
         outdated_links: outdated_links(&bundle, local),
+        warnings,
     })
 }
 
@@ -315,6 +342,16 @@ pub fn verify(
         if let Err(e) = check_chain(&d.id, &bundle, local) {
             issues.push((Severity::Error, e.to_string()));
             continue;
+        }
+        if let Some(verify) = local.verify_claim {
+            match verify(&bundle) {
+                Ok(ClaimCheck::Verified) => {}
+                Ok(ClaimCheck::Unverifiable(why)) => issues.push((Severity::Warning, why)),
+                Err(e) => {
+                    issues.push((Severity::Error, e.to_string()));
+                    continue;
+                }
+            }
         }
         if outdated_baseline(&bundle, local) {
             issues.push((
