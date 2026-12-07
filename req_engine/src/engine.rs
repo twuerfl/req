@@ -1569,42 +1569,102 @@ impl ReqEngine {
     /// Import AI suggestions.
     // REQ: LLR-0037
     // REQ: LLR-0041
+    // REQ: LLR-0012
     pub fn import_ai(
         &self,
         suggestions: AiSuggestions,
         options: ImportOptions,
     ) -> Result<ImportResult> {
-        let source_path = options.source_path.clone();
         let mut suggestions = suggestions;
         for sg in &mut suggestions.suggestions {
             sg.id = sg.id.as_deref().map(|i| self.local_id(i));
             sg.parent = sg.parent.as_deref().map(|p| self.local_id(p));
         }
-        let result = crate::ai_import::import_suggestions(suggestions, &self.cache, &options)?;
+        // Checked against the files (source of truth) and the cache, so a
+        // stale or missing cache cannot lead to an overwrite.
+        let mut local = self.local_requirement_map();
+        for req in self.cache.get_all_requirements()? {
+            local.entry(req.id.clone()).or_insert(req);
+        }
+        let external = self.external_requirements()?;
+        let ctx = crate::ai_import::ImportContext {
+            kinds: self.kinds(),
+            local: &local,
+            external: &external,
+        };
+        let mut result =
+            crate::ai_import::plan_import(suggestions, &ctx, options.provenance.as_deref());
 
-        if !options.dry_run && !result.imported.is_empty() {
-            let stamped = self.with_parent_hashes(&result.imported)?;
-            for req in &stamped {
-                self.cache.upsert_requirement(req)?;
-            }
-            self.write_requirement_files(&stamped)?;
+        if options.dry_run || result.imported.is_empty() {
+            return Ok(result);
+        }
+        result.imported = self.create_requirements(&result.imported)?;
 
-            // Record import source for staleness detection
-            if let Some(ref path) = source_path {
-                let abs = if path.is_absolute() {
-                    path.clone()
-                } else {
-                    self.base.join(path)
-                };
-                if let Ok(hash) = sha256_file(&abs) {
-                    for req in &result.imported {
-                        self.cache.upsert_import_source(&req.id, &abs, &hash)?;
-                    }
+        // Record import source for staleness detection (LLR-0037)
+        if let Some(ref path) = options.source_path {
+            let abs = if path.is_absolute() {
+                path.clone()
+            } else {
+                self.base.join(path)
+            };
+            if let Ok(hash) = sha256_file(&abs) {
+                for req in &result.imported {
+                    self.cache.upsert_import_source(&req.id, &abs, &hash)?;
                 }
             }
         }
-
         Ok(result)
+    }
+
+    /// Create new requirements: never replaces an existing file. Parent
+    /// hashes are recorded (parents may be part of the batch or upstream);
+    /// the files are written first, then the cache. All or nothing: if any
+    /// target file exists, nothing is written.
+    // REQ: LLR-0012
+    // REQ: LLR-0041
+    pub fn create_requirements(&self, requirements: &[Requirement]) -> Result<Vec<Requirement>> {
+        let mut requirements = requirements.to_vec();
+        self.canonicalize(&mut requirements);
+        for req in &requirements {
+            self.ensure_local(&req.id)?;
+            if self.requirement_path(req).exists() || self.cache.requirement_exists(&req.id)? {
+                return Err(Error::DuplicateId(req.id.clone()));
+            }
+        }
+        let batch: HashMap<String, Requirement> = requirements
+            .iter()
+            .map(|r| (r.id.clone(), r.clone()))
+            .collect();
+        let external = self.external_requirements()?;
+        let local = self.local_requirement_map();
+        let mut stamped = Vec::with_capacity(requirements.len());
+        for mut req in requirements {
+            let mut lookup_err = None;
+            crate::suspect::stamp_parent_hashes(&mut req, |id| {
+                if let Some(r) = batch.get(id) {
+                    return Some(r.clone());
+                }
+                if req_lib::namespace::split_namespace(id).0.is_some() {
+                    return external.iter().find(|e| e.id == id).cloned();
+                }
+                if let Some(r) = local.get(id) {
+                    return Some(r.clone());
+                }
+                self.cache.get_requirement(id).unwrap_or_else(|e| {
+                    lookup_err = Some(e);
+                    None
+                })
+            });
+            if let Some(e) = lookup_err {
+                return Err(e);
+            }
+            stamped.push(req);
+        }
+        self.write_requirement_files(&stamped)?;
+        for req in &stamped {
+            self.cache.upsert_requirement(req)?;
+        }
+        Ok(stamped)
     }
 
     // ── Migrate ────────────────────────────────────────────────────────────────
