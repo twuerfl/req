@@ -369,8 +369,11 @@ fn hook_install_strict_writes_strict_flag() {
 #[test]
 fn closed_stdout_pipe_does_not_panic() {
     use std::process::Stdio;
+    let project = scratch_project();
     let mut child = req()
-        .args(["list", "--base", env!("CARGO_MANIFEST_DIR")])
+        .arg("list")
+        .arg("--base")
+        .arg(project.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -385,8 +388,10 @@ fn closed_stdout_pipe_does_not_panic() {
 // VERIFIES: TST-0027
 #[test]
 fn error_is_reported_once() {
+    let project = scratch_project();
     let out = req()
-        .args(["trace", "NOPE-0001", "--base", env!("CARGO_MANIFEST_DIR")])
+        .args(["trace", "NOPE-0001", "--base"])
+        .arg(project.path())
         .output()
         .expect("run req");
     assert_eq!(out.status.code(), Some(1));
@@ -396,4 +401,21 @@ fn error_is_reported_once() {
         1,
         "{stderr}"
     );
+}
+
+/// A project of its own with one requirement, so tests that run `req` in
+/// parallel never share a `cache.db`.
+fn scratch_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["init"][..], &["new", "hlr", "Scratch"][..]] {
+        let ok = req()
+            .args(args)
+            .arg("--base")
+            .arg(dir.path())
+            .status()
+            .expect("run req")
+            .success();
+        assert!(ok, "req {args:?}");
+    }
+    dir
 }
