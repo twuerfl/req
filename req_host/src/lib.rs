@@ -121,22 +121,48 @@ fn array(v: Value, what: &str) -> Result<Vec<Value>, String> {
 }
 
 /// The merged request among `requests` for `commit`: the one whose merge or
-/// squash commit it is, otherwise any merged one.
+/// squash commit it is; otherwise a merged one that contains the commit
+/// (checked with `contains`, e.g. after a rebase merge). A merged request
+/// that does not contain the commit is never taken (code review 2026-12-07,
+/// finding 20).
 fn pick_merged(
     requests: Vec<Value>,
     commit: &str,
     merged: impl Fn(&Value) -> bool,
-) -> Option<Value> {
+    mut contains: impl FnMut(&Value) -> Result<bool, String>,
+) -> Result<Option<Value>, String> {
     let merged: Vec<Value> = requests.into_iter().filter(|r| merged(r)).collect();
-    let exact = merged.iter().position(|r| {
+    if let Some(exact) = merged.iter().find(|r| {
         ["merge_commit_sha", "squash_commit_sha"]
             .iter()
             .any(|k| r.get(*k).and_then(Value::as_str) == Some(commit))
-    });
-    match exact {
-        Some(i) => merged.into_iter().nth(i),
-        None => merged.into_iter().next(),
+    }) {
+        return Ok(Some(exact.clone()));
     }
+    for candidate in merged {
+        if contains(&candidate)? {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+/// All items of a paginated list endpoint (`path` without query).
+fn all_pages(api: &dyn HostApi, path: &str, what: &str) -> Result<Vec<Value>, String> {
+    const PER_PAGE: usize = 100;
+    let mut items = Vec::new();
+    for page in 1..=100 {
+        let batch = array(
+            api.get(&format!("{path}?per_page={PER_PAGE}&page={page}"))?,
+            what,
+        )?;
+        let last = batch.len() < PER_PAGE;
+        items.extend(batch);
+        if last {
+            return Ok(items);
+        }
+    }
+    Err(format!("too many pages for {what}"))
 }
 
 /// How often to look up a commit again when the host reports no merged
@@ -200,6 +226,7 @@ pub fn fetch(
         .collect()
 }
 
+// REQ: LLR-0047
 fn github_change(
     api: &dyn HostApi,
     repo: &str,
@@ -209,9 +236,20 @@ fn github_change(
         api.get(&format!("repos/{repo}/commits/{commit}/pulls"))?,
         "pull requests of a commit",
     )?;
-    let Some(pr) = pick_merged(pulls, commit, |p| {
-        p.get("merged_at").is_some_and(|m| !m.is_null())
-    }) else {
+    let Some(pr) = pick_merged(
+        pulls,
+        commit,
+        |p| p.get("merged_at").is_some_and(|m| !m.is_null()),
+        |p| {
+            let n = p.get("number").and_then(Value::as_u64).unwrap_or(0);
+            Ok(
+                all_pages(api, &format!("repos/{repo}/pulls/{n}/commits"), "commits")?
+                    .iter()
+                    .any(|c| c.get("sha").and_then(Value::as_str) == Some(commit)),
+            )
+        },
+    )?
+    else {
         return Ok(None);
     };
     let number = pr
@@ -219,8 +257,9 @@ fn github_change(
         .and_then(Value::as_u64)
         .ok_or("pull request without number")?;
     let detail = api.get(&format!("repos/{repo}/pulls/{number}"))?;
-    let reviews = array(
-        api.get(&format!("repos/{repo}/pulls/{number}/reviews?per_page=100"))?,
+    let reviews = all_pages(
+        api,
+        &format!("repos/{repo}/pulls/{number}/reviews"),
         "reviews",
     )?
     .iter()
@@ -242,6 +281,7 @@ fn github_change(
     }))
 }
 
+// REQ: LLR-0047
 fn gitlab_change(
     api: &dyn HostApi,
     repo: &str,
@@ -254,9 +294,22 @@ fn gitlab_change(
         ))?,
         "merge requests of a commit",
     )?;
-    let Some(mr) = pick_merged(mrs, commit, |m| {
-        m.get("state").and_then(Value::as_str) == Some("merged")
-    }) else {
+    let Some(mr) = pick_merged(
+        mrs,
+        commit,
+        |m| m.get("state").and_then(Value::as_str) == Some("merged"),
+        |m| {
+            let iid = m.get("iid").and_then(Value::as_u64).unwrap_or(0);
+            Ok(all_pages(
+                api,
+                &format!("projects/{project}/merge_requests/{iid}/commits"),
+                "commits",
+            )?
+            .iter()
+            .any(|c| c.get("id").and_then(Value::as_str) == Some(commit)))
+        },
+    )?
+    else {
         return Ok(None);
     };
     let iid = mr

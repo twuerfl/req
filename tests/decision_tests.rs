@@ -468,3 +468,63 @@ fn generated_ci_reports_decisions() {
         "{gl}"
     );
 }
+
+/// TC-0051-08 — neither an MCP re-import nor MCP migrate makes a decision.
+// VERIFIES: LLR-0048
+#[test]
+fn mcp_reimport_and_migrate_make_no_decision() {
+    use req_mcp::server::MigrateInput;
+    let tmp = TempDir::new().unwrap();
+    let p = project(&tmp, "p", "P");
+    add(
+        &p,
+        RequirementType::Hlr,
+        "Top",
+        None,
+        RequirementStatus::Approved,
+    );
+    add(
+        &p,
+        RequirementType::Llr,
+        "Draft child",
+        Some("HLR-0001"),
+        RequirementStatus::Draft,
+    );
+    set_text(&p, "hlr/HLR-0001.md", "title: \"Top\"", "title: \"Top v2\"");
+    engine(&p).scan(None, false).unwrap();
+    assert_eq!(engine(&p).gaps().unwrap().suspect, ["LLR-0001"]);
+
+    let server = ReqServer::new(engine(&p));
+    fs::write(
+        p.join("again.json"),
+        r#"[{"id":"LLR-0001","type":"llr","title":"Draft child","status":"draft","text":"","parent":"HLR-0001"}]"#,
+    )
+    .unwrap();
+    server
+        .req_import(Parameters(ImportInput {
+            input: "again.json".into(),
+            format: "json".into(),
+            provenance: None,
+        }))
+        .unwrap();
+    drop(server);
+    assert_eq!(
+        engine(&p).gaps().unwrap().suspect,
+        ["LLR-0001"],
+        "re-import confirmed the link"
+    );
+
+    let legacy = p.join("requirements/hlr/HLR-0009.md");
+    let text = "---\nid: HLR-0009\ntype: hlr\ntitle: Legacy\nstatus: approved\n---\n";
+    fs::write(&legacy, text).unwrap();
+    let server = ReqServer::new(engine(&p));
+    let result = server
+        .req_migrate(Parameters(MigrateInput { dry_run: false }))
+        .unwrap();
+    assert!(format!("{:?}", result.content).contains("HLR-0009"));
+    assert_eq!(
+        fs::read_to_string(&legacy).unwrap(),
+        text,
+        "MCP migrate rewrote a file"
+    );
+}

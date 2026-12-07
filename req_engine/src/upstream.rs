@@ -328,6 +328,8 @@ pub fn current_baseline(base: &Path, config: &Config) -> Result<String> {
 
 /// Upstream `HEAD` commit and whether its requirements or config have
 /// uncommitted changes; `(None, false)` if the upstream is not a Git checkout.
+// REQ: LLR-0044
+// REQ: LLR-0051
 fn git_state(source: &Path, req_dir_rel: &str) -> Result<(Option<String>, bool)> {
     let Ok(head) = crate::diff::git(source, &["rev-parse", "--verify", "--quiet", "HEAD"]) else {
         return Ok((None, false));
@@ -339,16 +341,33 @@ fn git_state(source: &Path, req_dir_rel: &str) -> Result<(Option<String>, bool)>
             "status",
             "--porcelain",
             "--untracked-files=all",
+            "--ignored=matching",
             "--",
             req_dir_rel,
             ".req/config.toml",
         ],
     )?;
-    Ok((Some(commit), !status.is_empty()))
+    // An ignored requirement file would be pulled although the commit does
+    // not contain it; ignored files that are never pulled do not count.
+    let dirty =
+        String::from_utf8_lossy(&status)
+            .lines()
+            .any(|line| match line.strip_prefix("!! ") {
+                None => true,
+                Some(path) => {
+                    let path = path.trim_matches('"');
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    path.ends_with(".md")
+                        && !name.starts_with('.')
+                        && !path.contains(&format!("/{EXTERNAL_DIR}/"))
+                }
+            });
+    Ok((Some(commit), dirty))
 }
 
 /// Pull one upstream into `<local_req_dir>/external/<id>/` and update the lock.
 // REQ: LLR-0044
+// REQ: LLR-0051
 pub fn pull(
     base: &Path,
     local_req_dir: &Path,
@@ -438,26 +457,35 @@ pub fn pull(
         files.insert(rel.clone(), file_hash(bytes));
     }
     fs::create_dir_all(&tmp)?;
-    let target = ext_root.join(&spec.id);
-    if target.exists() {
-        fs::remove_dir_all(&target)?;
-    }
-    fs::rename(&tmp, &target)?;
-    for a in &ancestors {
-        let from = up_req_dir.join(EXTERNAL_DIR).join(&a.id);
-        let tmp = ext_root.join(format!(".{}.tmp", a.id));
-        if tmp.exists() {
-            fs::remove_dir_all(&tmp)?;
-        }
-        fs::create_dir_all(&tmp)?;
-        for rel in a.files.keys() {
-            let target = tmp.join(rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+    // Stage every baseline first, then swap them in: a failure while copying
+    // leaves `external/` as it was (code review 2026-12-07, finding 21).
+    let mut staged = vec![(tmp, ext_root.join(&spec.id))];
+    let staging = (|| -> Result<()> {
+        for a in &ancestors {
+            let from = up_req_dir.join(EXTERNAL_DIR).join(&a.id);
+            let tmp = ext_root.join(format!(".{}.tmp", a.id));
+            if tmp.exists() {
+                fs::remove_dir_all(&tmp)?;
             }
-            fs::copy(from.join(rel), &target)?;
+            fs::create_dir_all(&tmp)?;
+            staged.push((tmp.clone(), ext_root.join(&a.id)));
+            for rel in a.files.keys() {
+                let target = tmp.join(rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(from.join(rel), &target)?;
+            }
         }
-        let target = ext_root.join(&a.id);
+        Ok(())
+    })();
+    if let Err(e) = staging {
+        for (tmp, _) in &staged {
+            let _ = fs::remove_dir_all(tmp);
+        }
+        return Err(e);
+    }
+    for (tmp, target) in staged {
         if target.exists() {
             fs::remove_dir_all(&target)?;
         }

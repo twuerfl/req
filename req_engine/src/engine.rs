@@ -283,6 +283,15 @@ impl ReqEngine {
             .read_tree(&req_dir, Some(&req_dir.join(crate::upstream::EXTERNAL_DIR)))
     }
 
+    /// The local requirement files and those that cannot be parsed (LLR-0016).
+    fn read_local_requirements_checked(
+        &self,
+    ) -> (Vec<Requirement>, Vec<(std::path::PathBuf, String)>) {
+        let req_dir = self.config.requirements_path(&self.base);
+        self.markdown()
+            .read_tree_checked(&req_dir, Some(&req_dir.join(crate::upstream::EXTERNAL_DIR)))
+    }
+
     /// The upstream lock; empty when the project has no upstreams.
     fn upstream_lock(&self) -> Result<crate::upstream::UpstreamLock> {
         crate::upstream::read_lock(&self.base)
@@ -466,6 +475,17 @@ impl ReqEngine {
     // REQ: LLR-0041
     // REQ: LLR-0049
     pub fn store_requirements(&self, requirements: &[Requirement]) -> Result<()> {
+        self.store_requirements_keeping(requirements, &HashMap::new())
+    }
+
+    /// Like [`ReqEngine::store_requirements`], but parent links listed in
+    /// `keep` (requirement → parent → recorded hash) keep their recorded hash
+    /// instead of being re-confirmed (LLR-0048).
+    fn store_requirements_keeping(
+        &self,
+        requirements: &[Requirement],
+        keep: &HashMap<String, std::collections::BTreeMap<String, String>>,
+    ) -> Result<()> {
         let mut requirements = requirements.to_vec();
         self.canonicalize(&mut requirements);
         let requirements = requirements.as_slice();
@@ -476,7 +496,16 @@ impl ReqEngine {
         for req in requirements {
             self.cache.upsert_requirement(req)?;
         }
-        let stamped = self.with_parent_hashes(requirements)?;
+        let mut stamped = self.with_parent_hashes(requirements)?;
+        for req in &mut stamped {
+            if let Some(kept) = keep.get(&req.id) {
+                for (parent, hash) in kept {
+                    if req.parent_hashes.contains_key(parent) {
+                        req.parent_hashes.insert(parent.clone(), hash.clone());
+                    }
+                }
+            }
+        }
         for req in &stamped {
             self.cache.upsert_requirement(req)?;
         }
@@ -1264,7 +1293,17 @@ impl ReqEngine {
         }
         // Duplicate IDs in the requirement files (LLR-0050).
         let mut files_by_id: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        let mut local = self.read_local_requirements();
+        let (mut local, unreadable) = self.read_local_requirements_checked();
+        for (path, e) in unreadable {
+            issues.push(ValidationIssue {
+                severity: crate::trace::Severity::Error,
+                message: format!(
+                    "{} cannot be read: {e}",
+                    normalize_path(&path, &self.base).display()
+                ),
+                requirement_id: None,
+            });
+        }
         self.canonicalize(&mut local);
         for req in local {
             let file = req
@@ -1798,7 +1837,15 @@ impl ReqEngine {
         for req in &mut requirements {
             req.status = RequirementStatus::Draft;
         }
-        self.store_import(requirements, input, provenance)
+        // Re-importing a draft must not confirm its links (LLR-0048).
+        let keep: HashMap<String, std::collections::BTreeMap<String, String>> = requirements
+            .iter()
+            .filter_map(|r| {
+                let current = existing.get(&r.id)?;
+                Some((r.id.clone(), current.parent_hashes.clone()))
+            })
+            .collect();
+        self.store_import_keeping(requirements, input, provenance, &keep)
     }
 
     /// Store imported requirements and record their source (LLR-0037).
@@ -1808,6 +1855,16 @@ impl ReqEngine {
         input: &Path,
         provenance: Option<&str>,
     ) -> Result<Vec<Requirement>> {
+        self.store_import_keeping(requirements, input, provenance, &HashMap::new())
+    }
+
+    fn store_import_keeping(
+        &self,
+        requirements: Vec<Requirement>,
+        input: &Path,
+        provenance: Option<&str>,
+        keep: &HashMap<String, std::collections::BTreeMap<String, String>>,
+    ) -> Result<Vec<Requirement>> {
         let mut requirements = requirements;
         if let Some(p) = provenance {
             for req in &mut requirements {
@@ -1815,7 +1872,7 @@ impl ReqEngine {
                     .insert("provenance".to_string(), p.to_string());
             }
         }
-        self.store_requirements(&requirements)?;
+        self.store_requirements_keeping(&requirements, keep)?;
 
         // Record import source so staleness can be detected on future scans
         let abs_input = if input.is_absolute() {
@@ -1944,6 +2001,8 @@ impl ReqEngine {
     ///
     /// If `dry_run` is true the files are parsed and validated but not written.
     /// Returns a [`MigrateResult`] describing what was (or would be) changed.
+    // REQ: LLR-0016
+    // REQ: LLR-0051
     pub fn migrate(&self, dry_run: bool) -> Result<MigrateResult> {
         let req_dir = self.config.requirements_path(&self.base);
         if !req_dir.exists() {
@@ -1954,10 +2013,14 @@ impl ReqEngine {
         }
 
         let adapter = self.markdown();
-        let requirements = self.read_local_requirements();
+        let (requirements, unreadable) = self.read_local_requirements_checked();
 
         let mut migrated = Vec::new();
-        let mut errors = Vec::new();
+        // Files that cannot be parsed are reported, never rewritten.
+        let mut errors: Vec<String> = unreadable
+            .iter()
+            .map(|(path, e)| format!("{}: {e}", path.display()))
+            .collect();
 
         for req in &requirements {
             let path = req
@@ -1974,6 +2037,8 @@ impl ReqEngine {
                 }
             };
             let rewritten = match adapter.format_to_string(req) {
+                // Keep the file's line endings (CRLF checkouts).
+                Ok(s) if original.contains("\r\n") => s.replace('\n', "\r\n"),
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(format!("{}: {e}", path.display()));

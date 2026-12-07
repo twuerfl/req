@@ -11,9 +11,10 @@ pub use crate::kinds::{KindDef, KindRole, KindSet, KindSpec, KindSpecRole, Requi
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RequirementStatus {
-    /// Work in progress; not yet reviewed
-    Draft,
+    /// Work in progress; not yet reviewed. The default: a missing status is
+    /// never read as a decision (code review 2026-12-07, finding 16).
     #[default]
+    Draft,
     /// Reviewed and accepted
     Approved,
     /// No longer valid; superseded or removed
@@ -163,8 +164,13 @@ pub struct Requirement {
     /// External UUIDs (for ReqIF round-trip)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
-    /// Additional metadata/attributes
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    /// Additional metadata/attributes (serialised in key order, so exports
+    /// are deterministic)
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "sorted_map"
+    )]
     pub attributes: HashMap<String, String>,
     /// Source file where this requirement is stored
     #[serde(skip)]
@@ -348,3 +354,13 @@ impl AiExport {
     }
 }
 // END-REQ: LLR-0014
+
+/// Serialise a map in key order (deterministic output, LLR-0045 / HLR-0016).
+// REQ: LLR-0051
+fn sorted_map<S: serde::Serializer>(
+    map: &HashMap<String, String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let sorted: std::collections::BTreeMap<&String, &String> = map.iter().collect();
+    sorted.serialize(serializer)
+}

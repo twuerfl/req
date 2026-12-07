@@ -177,7 +177,7 @@ pub struct ImportAiInput {
 /// Input for `req_migrate`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct MigrateInput {
-    /// Preview changes without writing files
+    /// Ignored: via MCP, migrate is always a preview (LLR-0048)
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -561,13 +561,15 @@ impl ReqServer {
 
     /// Upgrade requirement files to the current schema format.
     #[tool(
-        description = "Re-write all requirement files to the current schema format. `dry_run` previews without writing. Returns the MigrateResult as JSON."
+        description = "Preview which requirement files `req migrate` would rewrite to the current schema format (always a dry run via MCP: rewriting files, including approved ones, is done by a person with the CLI). Returns the MigrateResult as JSON."
     )]
+    // REQ: LLR-0048
     pub fn req_migrate(
         &self,
         Parameters(input): Parameters<MigrateInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| e.migrate(input.dry_run))?;
+        let _ = input.dry_run; // MCP proposes: preview only (LLR-0048)
+        let result = self.with_engine(|e| e.migrate(true))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))

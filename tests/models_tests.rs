@@ -114,9 +114,10 @@ fn test_requirement_status_conversion() {
     );
     assert_eq!(RequirementStatus::from_str("invalid"), None);
 
-    // Default
+    // Default: a missing status is never read as a decision (code review
+    // 2026-12-07, finding 16).
     let default_status = RequirementStatus::default();
-    assert_eq!(default_status, RequirementStatus::Approved);
+    assert_eq!(default_status, RequirementStatus::Draft);
 }
 
 /// parse_id returns the requirement type and numeric part
