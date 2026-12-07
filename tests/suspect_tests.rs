@@ -55,6 +55,23 @@ fn content_hash_covers_normative_content_only() {
     other.aliases.push("_x".into());
     assert_eq!(content_hash(&other), h, "metadata is not normative");
 
+    // Ticking acceptance criteria is not a content change (LLR-0041).
+    let mut criteria = r.clone();
+    criteria.text = "Line one\n\n- [ ] Criterion A\n  - [ ] nested".into();
+    let unticked = content_hash(&criteria);
+    criteria.text = "Line one\n\n- [x] Criterion A\n  - [X] nested".into();
+    assert_eq!(
+        content_hash(&criteria),
+        unticked,
+        "checkbox state is not normative"
+    );
+    criteria.text = "Line one\n\n- [x] Criterion B\n  - [X] nested".into();
+    assert_ne!(
+        content_hash(&criteria),
+        unticked,
+        "criterion text is normative"
+    );
+
     for change in [
         |r: &mut Requirement| r.title = "Other".into(),
         |r: &mut Requirement| r.text = "Line one\nLine 2".into(),
