@@ -127,7 +127,7 @@ fn generate_github_actions(output_dir: &Path) -> Result<(), Error> {
     let workflow_dir = output_dir.join(".github").join("workflows");
     fs::create_dir_all(&workflow_dir)?;
 
-    let workflow = r#"name: Traceability Check
+    let workflow = r###"name: Traceability Check
 
 on:
   pull_request:
@@ -140,6 +140,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # full history so `req check --diff` can read the base branch
+          fetch-depth: 0
 
       - name: Install req
         run: |
@@ -149,7 +152,23 @@ jobs:
 
       - name: Check traceability
         run: req check --strict
-"#;
+
+      # Decisions (approvals, status changes, re-confirmed links, removals,
+      # baseline updates) are listed in the job summary for the reviewer.
+      - name: Requirement decisions in this pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          req check --diff "origin/$BASE_REF" > req-diff.txt || true
+          cat req-diff.txt
+          {
+            echo "## Requirement changes"
+            echo '```'
+            sed -n '/^Requirement changes/,$p' req-diff.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+"###;
 
     let workflow_path = workflow_dir.join("traceability.yml");
     fs::write(&workflow_path, workflow)?;
@@ -165,11 +184,21 @@ fn generate_gitlab_ci(output_dir: &Path) -> Result<(), Error> {
 
 traceability:
   stage: test
+  variables:
+    GIT_DEPTH: 0  # full history so `req check --diff` can read the target branch
   script:
     - curl -sSL https://github.com/twuerfl/req/releases/latest/download/req-linux-x86_64 -o req
     - chmod +x req
     - ./req check --strict
+    # Decisions (approvals, status changes, re-confirmed links, removals,
+    # baseline updates) of a merge request, listed in the job log.
+    - |
+      if [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+        ./req check --diff "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" || true
+      fi
   rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "main"
     - if: $CI_COMMIT_BRANCH =~ /^release\//
 "#;

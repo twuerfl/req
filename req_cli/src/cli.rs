@@ -1682,4 +1682,17 @@ fn print_requirement_diff(d: &req_engine::diff::RequirementDiff) {
         println!("Approvals: {}", d.approvals.join(", "));
         println!("Source files changed: {}", d.source_files_changed.len());
     }
+    // REQ: LLR-0048
+    if !d.decisions.is_empty() {
+        println!();
+        println!(
+            "{} ({}) — to be reviewed by a person:",
+            "Decisions".yellow(),
+            d.decisions.len()
+        );
+        let width = d.decisions.iter().map(|x| x.id.len()).max().unwrap_or(0);
+        for x in &d.decisions {
+            println!("  {:<10} {:<width$}  {}", x.kind.as_str(), x.id, x.detail);
+        }
+    }
 }

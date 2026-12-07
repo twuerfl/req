@@ -66,6 +66,18 @@ Or call `req_audit_coverage` directly in MCP with:
 - Do not run `req.exe` CLI subcommands in Bash when an equivalent MCP tool exists.
   Exception: `req scan --clear` (no MCP equivalent that clears the DB).
 
+## Human decisions (LLR-0048)
+
+- Via MCP you can only propose: `req_create_requirement` and `req_import`
+  create drafts, `req_remove` removes drafts only, and there is no
+  `req_confirm`.
+- Re-confirming suspect links is a decision. Review the changed parent and
+  the child first; then confirm with the CLI (`req confirm <ID>`) and say so
+  in the pull request. `req check --diff` lists every confirmation under
+  *Decisions*; the person merging the pull request makes the decision.
+- Never set a requirement to `approved`, `deprecated` or `rejected` unless the
+  user asked for exactly that change.
+
 ## Test placement rule
 
 All tests must be written as integration test files in the root `tests/` directory
