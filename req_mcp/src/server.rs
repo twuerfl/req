@@ -296,7 +296,7 @@ impl ReqServer {
         )?)]))
     }
 
-    /// Pull upstream baselines (LLR-0044, experimental).
+    /// Pull upstream baselines (LLR-0044).
     #[tool(
         description = "Pull the configured upstream baselines (local paths, no network) into requirements/external/ and update .req/upstream.lock"
     )]
@@ -311,7 +311,7 @@ impl ReqServer {
         )?)]))
     }
 
-    /// Collect downstream trace bundles (LLR-0046, experimental).
+    /// Collect downstream trace bundles (LLR-0046).
     #[tool(
         description = "Collect the trace bundles of the configured downstream projects (local paths, no network) into .req/downstream/, verify their hash chain and update .req/downstream.lock; reports outdated baselines and links"
     )]
@@ -326,7 +326,7 @@ impl ReqServer {
         )?)]))
     }
 
-    /// Write the trace bundle (LLR-0045, experimental).
+    /// Write the trace bundle (LLR-0045).
     #[tool(
         description = "Write this project's trace bundle (requirements, upstream links, code refs, coverage, commit, upstream baseline hashes, downstream bundle hashes) to .req/bundle/<project_id>.json; deterministic, no network"
     )]

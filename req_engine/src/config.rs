@@ -31,12 +31,11 @@ pub struct Config {
     /// LLR-0043); `None` keeps IDs unqualified everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
-    /// Upstream nodes whose requirements `req pull` copies (LLR-0044,
-    /// experimental).
+    /// Upstream nodes whose requirements `req pull` copies (LLR-0044).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream: Vec<UpstreamSpec>,
     /// Downstream nodes whose trace bundles `req publish` references
-    /// (LLR-0045, experimental).
+    /// (LLR-0045).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub downstream: Vec<DownstreamSpec>,
 }

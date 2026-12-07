@@ -1,4 +1,4 @@
-//! Trace bundles: `req publish` (LLR-0045, experimental).
+//! Trace bundles: `req publish` (LLR-0045).
 //!
 //! A bundle reports a node's requirements, code references and evidence to
 //! the level above. Rendering is deterministic: equal repository state yields

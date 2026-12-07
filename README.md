@@ -101,10 +101,10 @@ req gaps
 | `impact <ID>` | Impact analysis — what else is affected by this change |
 | `remove <ID>` | Remove a requirement file and purge its cache entries |
 | `confirm <ID>\|--all` | Re-confirm parent links after a parent changed (clears suspect links) |
-| `pull [ID]` | Pull upstream baselines into `requirements/external/` (experimental) |
-| `publish` | Write the trace bundle for the level above (experimental) |
-| `collect [ID]` | Collect downstream trace bundles (experimental) |
-| `approvals --host github\|gitlab` | Show approvals of the changes since the last bundle (experimental) |
+| `pull [ID]` | Pull upstream baselines into `requirements/external/` |
+| `publish` | Write the trace bundle for the level above |
+| `collect [ID]` | Collect downstream trace bundles |
+| `approvals --host github\|gitlab` | Show approvals of the changes since the last bundle |
 | `migrate` | Upgrade requirement files to the current schema version |
 | `check-provenance` | Validate that all requirements have `tool_version` provenance |
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
@@ -273,7 +273,7 @@ and unqualified IDs keep working. References to other namespaces (e.g.
 known. With a `project_id`, exports (JSON, Markdown, AI context, ReqIF) write
 every local ID qualified; importing them again yields the local IDs.
 
-## Upstream Baselines (experimental)
+## Upstream Baselines
 
 A component can trace to the requirements of the level above. Declare the
 upstream (a local path: submodule, subtree or CI checkout) in
@@ -297,7 +297,7 @@ requirement, its local children become suspect. `req check` fails if
 are read-only. `req pull` refuses an upstream with uncommitted changes unless
 `--allow-dirty` is given, and never accesses the network.
 
-## Trace Bundles (experimental)
+## Trace Bundles
 
 `req publish` reports a project's requirements and evidence to the level
 above as a deterministic JSON file, by default `.req/bundle/<project_id>.json`:
@@ -327,7 +327,7 @@ than the bundle file, so the bundle can be committed and stays current. `req pub
 `--allow-dirty` is given, and refuses an upstream baseline that does not match
 `.req/upstream.lock`. A bundle is referenced by the BLAKE3 hash of its file.
 
-## Collecting Downstream Bundles (experimental)
+## Collecting Downstream Bundles
 
 The level above runs `req collect`: it checks each `[[downstream]]` bundle and
 copies it byte for byte to `.req/downstream/<ID>.json`, recording its hash in
@@ -355,7 +355,7 @@ bundles of its direct downstreams. `req gaps` shows the missing path, e.g.
 `req trace` lists collected requirements as children of their local parents.
 A local requirement refined downstream needs no local code.
 
-## Approval Evidence (experimental)
+## Approval Evidence
 
 Approvals live in the Git host's database, not in Git. `req publish` can copy
 them into the bundle for the changes since the previous bundle:
