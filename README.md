@@ -285,7 +285,8 @@ source = "../system-reqs"
 
 `req pull` copies the upstream's approved and deprecated requirements byte for
 byte into `requirements/external/SYS/` and records the upstream commit and a
-BLAKE3 hash per file in `.req/upstream.lock`. Commit both. Local requirements
+BLAKE3 hash per file plus a content hash (IDs, titles, texts, statuses) in
+`.req/upstream.lock`. Commit both. Local requirements
 can then use `parent: SYS:HLR-0001`; when a later pull changes that
 requirement, its local children become suspect. `req check` fails if
 `requirements/external/` no longer matches the lock, and external requirements
@@ -331,7 +332,8 @@ change, and `req publish` references the collected copies.
 
 A bundle is rejected if it is for another `project_id`, does not trace to this
 project, or names a local parent that does not exist. A bundle built against
-an older baseline of this project is reported, and so is every downstream
+an older baseline of this project is reported (compared by content, so a
+re-confirmed link upstream alone does not count), and so is every downstream
 requirement that refines an outdated version of its parent:
 
 ```bash

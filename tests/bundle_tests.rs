@@ -322,6 +322,15 @@ fn upstream_hash_chain() {
     assert_eq!(b.upstream.len(), 1);
     assert_eq!(b.upstream[0].id, "SYS");
     assert_eq!(b.upstream[0].baseline, lock.upstream[0].baseline);
+    assert_eq!(b.upstream[0].content, lock.upstream[0].content);
+    assert_eq!(
+        b.upstream[0].content,
+        req_engine::upstream::current_baseline(
+            &sys,
+            &Config::load(&Config::config_path(&sys)).unwrap()
+        )
+        .unwrap()
+    );
     assert_eq!(
         b.upstream[0].commit.as_deref(),
         Some(git(&sys, &["rev-parse", "HEAD"]).as_str())
@@ -343,6 +352,31 @@ fn upstream_hash_chain() {
         refined.parents.get("SYS:HLR-0001"),
         Some(&Some(content_hash(&upstream_hlr)))
     );
+
+    // A lock written before content hashes existed must be pulled again.
+    let lock_file = comp.join(".req/upstream.lock");
+    let current = fs::read_to_string(&lock_file).unwrap();
+    let content_line = current
+        .lines()
+        .find(|l| l.starts_with("content = "))
+        .unwrap()
+        .to_string();
+    fs::write(
+        &lock_file,
+        current.replace(&format!("{content_line}\n"), ""),
+    )
+    .unwrap();
+    config_error(
+        publish(
+            &comp,
+            PublishOptions {
+                allow_dirty: true,
+                ..Default::default()
+            },
+        ),
+        "run `req pull` again",
+    );
+    fs::write(&lock_file, current).unwrap();
 
     // A modified external file breaks the chain.
     let ext = comp.join("requirements/external/SYS/hlr/HLR-0001.md");

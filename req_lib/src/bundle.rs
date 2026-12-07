@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Current trace bundle format version.
-pub const BUNDLE_VERSION: u32 = 3;
+pub const BUNDLE_VERSION: u32 = 4;
 
 /// A node's trace bundle as written by `req publish`.
 // REQ: LLR-0045
@@ -59,8 +59,11 @@ pub struct BundleUpstream {
     pub commit: Option<String>,
     /// `true` if the baseline was pulled from uncommitted changes.
     pub dirty: bool,
-    /// Baseline hash over all pulled files.
+    /// Baseline hash over all pulled files (integrity).
     pub baseline: String,
+    /// Hash over the content hashes of the pulled requirements; decides
+    /// whether a bundle is built against an outdated baseline (LLR-0046).
+    pub content: String,
 }
 
 /// One downstream bundle, referenced by the hash of its file.
