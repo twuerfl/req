@@ -63,11 +63,31 @@ impl ParentField {
     }
 }
 
+/// A frontmatter scalar: written plain when it is an ID-like token, otherwise
+/// as a quoted string, so no value can add or change keys (LLR-0049).
+// REQ: LLR-0049
+fn yaml_token(s: &str) -> String {
+    let plain = s
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+        && !s.ends_with(':');
+    if plain {
+        s.to_string()
+    } else {
+        serde_json::to_string(s).expect("strings serialise")
+    }
+}
+
 /// The `parent:` frontmatter line: `parent: X` for one parent (unchanged
 /// format), `parent: [X, Y]` for several.
 // REQ: LLR-0040
+// REQ: LLR-0049
 fn parent_line(req: &Requirement) -> Option<String> {
-    match req.parents().as_slice() {
+    let parents: Vec<String> = req.parents().iter().map(|p| yaml_token(p)).collect();
+    match parents.as_slice() {
         [] => None,
         [one] => Some(format!("parent: {}", one)),
         many => Some(format!("parent: [{}]", many.join(", "))),
@@ -84,7 +104,7 @@ fn parent_hashes_lines(req: &Requirement) -> Vec<String> {
     lines.extend(
         req.parent_hashes
             .iter()
-            .map(|(parent, hash)| format!("  {}: {}", parent, hash)),
+            .map(|(parent, hash)| format!("  {}: {}", yaml_token(parent), yaml_token(hash))),
     );
     lines
 }
@@ -334,56 +354,7 @@ impl MarkdownAdapter {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-
-        let file = fs::File::create(path)?;
-        let mut writer = BufWriter::new(file);
-
-        writeln!(writer, "---")?;
-        writeln!(writer, "id: {}", req.id)?;
-        writeln!(writer, "type: {}", req.req_type.as_str())?;
-        writeln!(
-            writer,
-            "title: {}",
-            serde_json::to_string(&req.title).unwrap()
-        )?;
-        writeln!(writer, "status: {}", req.status.as_str())?;
-        writeln!(writer, "tool_version: {}", env!("CARGO_PKG_VERSION"))?;
-
-        if let Some(line) = parent_line(req) {
-            writeln!(writer, "{}", line)?;
-        }
-        for line in parent_hashes_lines(req) {
-            writeln!(writer, "{}", line)?;
-        }
-
-        if !req.aliases.is_empty() {
-            writeln!(writer, "aliases:")?;
-            for alias in &req.aliases {
-                writeln!(writer, "  - {}", alias)?;
-            }
-        }
-
-        if !req.attributes.is_empty() {
-            writeln!(writer, "attributes:")?;
-            for (key, value) in &req.attributes {
-                writeln!(
-                    writer,
-                    "  {}: {}",
-                    key,
-                    serde_json::to_string(value).unwrap()
-                )?;
-            }
-        }
-
-        writeln!(writer, "---")?;
-        writeln!(writer)?;
-
-        let text = req.text.trim();
-        if !text.is_empty() {
-            writeln!(writer, "{}", text)?;
-        }
-
-        writer.flush()?;
+        fs::write(path, self.format_to_string(req)?)?;
         Ok(())
     }
 
@@ -393,7 +364,7 @@ impl MarkdownAdapter {
         let mut w = BufWriter::new(&mut buf);
 
         writeln!(w, "---")?;
-        writeln!(w, "id: {}", req.id)?;
+        writeln!(w, "id: {}", yaml_token(&req.id))?;
         writeln!(w, "type: {}", req.req_type.as_str())?;
         writeln!(w, "title: {}", serde_json::to_string(&req.title).unwrap())?;
         writeln!(w, "status: {}", req.status.as_str())?;
@@ -407,7 +378,7 @@ impl MarkdownAdapter {
         if !req.aliases.is_empty() {
             writeln!(w, "aliases:")?;
             for alias in &req.aliases {
-                writeln!(w, "  - {}", alias)?;
+                writeln!(w, "  - {}", yaml_token(alias))?;
             }
         }
         if !req.attributes.is_empty() {
@@ -415,7 +386,12 @@ impl MarkdownAdapter {
             let mut attrs: Vec<_> = req.attributes.iter().collect();
             attrs.sort_by_key(|(k, _)| k.as_str());
             for (key, value) in attrs {
-                writeln!(w, "  {}: {}", key, serde_json::to_string(value).unwrap())?;
+                writeln!(
+                    w,
+                    "  {}: {}",
+                    yaml_token(key),
+                    serde_json::to_string(value).unwrap()
+                )?;
             }
         }
         writeln!(w, "---")?;
@@ -451,6 +427,13 @@ impl MarkdownAdapter {
         requirements: &[Requirement],
         req_dir: &Path,
     ) -> Result<()> {
+        // Never build a path from an unsafe ID (LLR-0049).
+        if let Some(bad) = requirements
+            .iter()
+            .find(|r| !req_lib::namespace::is_safe_id(&r.id))
+        {
+            return Err(Error::InvalidIdFormat(bad.id.clone()));
+        }
         for req in requirements {
             self.write_file(req, &Self::path_in_requirements_dir(req_dir, req))?;
         }

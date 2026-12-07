@@ -172,7 +172,46 @@ pub fn read_lock(base: &Path) -> Result<UpstreamLock> {
             lock.version
         )));
     }
+    check_lock_entries(&path, &lock)?;
     Ok(lock)
+}
+
+/// `true` if `rel` is a relative path below its root: no absolute path, no
+/// `..`, no empty or hidden component, `/`-separated (LLR-0049).
+// REQ: LLR-0049
+pub fn is_safe_relative_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains('\\')
+        && !rel.contains('\0')
+        && rel
+            .split('/')
+            .all(|c| !c.is_empty() && !c.starts_with('.') && !c.contains(':'))
+}
+
+/// Refuse lock entries that could address paths outside `external/<NS>/`
+/// (LLR-0049): invalid namespaces (also in `via`) or unsafe file keys.
+// REQ: LLR-0049
+fn check_lock_entries(path: &Path, lock: &UpstreamLock) -> Result<()> {
+    let invalid = |what: String| {
+        Err(Error::Config(format!(
+            "{}: {what}; the lock file is refused",
+            path.display()
+        )))
+    };
+    for u in &lock.upstream {
+        if !req_lib::namespace::is_valid_namespace(&u.id) {
+            return invalid(format!("invalid upstream id '{}'", u.id));
+        }
+        if let Some(via) = &u.via
+            && !req_lib::namespace::is_valid_namespace(via)
+        {
+            return invalid(format!("invalid via '{via}' of '{}'", u.id));
+        }
+        if let Some(file) = u.files.keys().find(|f| !is_safe_relative_path(f)) {
+            return invalid(format!("unsafe file path '{file}' of '{}'", u.id));
+        }
+    }
+    Ok(())
 }
 
 /// Write the lock file deterministically (upstreams sorted by ID).
@@ -184,6 +223,31 @@ pub fn write_lock(base: &Path, lock: &UpstreamLock) -> Result<()> {
         .map_err(|e| Error::Config(format!("cannot serialise upstream.lock: {e}")))?;
     fs::write(lock_path(base), format!("{LOCK_HEADER}{body}"))?;
     Ok(())
+}
+
+/// Whether `path` or one of its directories below `root` is a symbolic link.
+fn is_symlink_below(root: &Path) -> impl Fn(&Path) -> bool + '_ {
+    move |path: &Path| {
+        let Ok(rel) = path.strip_prefix(root) else {
+            return true;
+        };
+        let mut current = root.to_path_buf();
+        rel.components().any(|c| {
+            current.push(c);
+            fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink())
+        })
+    }
+}
+
+/// Symbolic links below `dir`, as relative `/`-separated paths (LLR-0049).
+fn symlinks_below(dir: &Path) -> Vec<String> {
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path_is_symlink())
+        .map(|e| rel_path(dir, e.path()))
+        .collect()
 }
 
 /// All files below `dir` (relative `/`-separated path → hash), sorted.
@@ -342,7 +406,11 @@ pub fn pull(
     let ancestors: Vec<LockedUpstream> = read_lock(&source)?
         .upstream
         .into_iter()
-        .filter(|a| Some(a.id.as_str()) != local_ns && !direct.iter().any(|d| d.id == a.id))
+        .filter(|a| {
+            a.id != spec.id
+                && Some(a.id.as_str()) != local_ns
+                && !direct.iter().any(|d| d.id == a.id)
+        })
         .map(|a| LockedUpstream {
             via: Some(spec.id.clone()),
             ..a
@@ -502,6 +570,15 @@ pub fn verify(
                 ),
             ));
         }
+        for link in symlinks_below(&ext_root.join(&up.id)) {
+            issues.push((
+                Severity::Error,
+                format!(
+                    "external/{}/{link} is a symbolic link (not allowed in a baseline)",
+                    up.id
+                ),
+            ));
+        }
         let actual = match hash_tree(&ext_root.join(&up.id)) {
             Ok(files) => files,
             Err(e) => {
@@ -596,6 +673,7 @@ pub fn verify(
 /// Load the pulled requirements as `<namespace>:<ID>`, parsed with the kinds
 /// recorded for their upstream.
 // REQ: LLR-0044
+// REQ: LLR-0049
 pub fn load_external(local_req_dir: &Path, lock: &UpstreamLock) -> Result<Vec<Requirement>> {
     let mut all = Vec::new();
     for up in &lock.upstream {
@@ -609,8 +687,26 @@ pub fn load_external(local_req_dir: &Path, lock: &UpstreamLock) -> Result<Vec<Re
         if !dir.is_dir() {
             continue;
         }
+        let root = dir.canonicalize()?;
         for mut req in MarkdownAdapter::with_kinds(kinds).read_tree(&dir, None) {
+            // Never read through symbolic links that leave the baseline, and
+            // never accept an ID of another namespace (LLR-0049).
+            let inside = req
+                .source_file
+                .as_deref()
+                .and_then(|f| f.canonicalize().ok())
+                .is_some_and(|f| f.starts_with(&root));
+            let linked = req
+                .source_file
+                .as_deref()
+                .is_some_and(is_symlink_below(&dir));
+            if !inside || linked {
+                continue;
+            }
             qualify_requirement(&mut req, Some(&up.id));
+            if req_lib::namespace::split_namespace(&req.id).0 != Some(up.id.as_str()) {
+                continue;
+            }
             all.push(req);
         }
     }

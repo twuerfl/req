@@ -13,6 +13,28 @@ pub fn is_valid_namespace(ns: &str) -> bool {
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// `true` if `id` is safe as a local requirement ID that names a file: ASCII
+/// letters, digits, `_`, `-` and `.`, starting with a letter or digit, no
+/// `..` (LLR-0049).
+// REQ: LLR-0049
+pub fn is_safe_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && !id.contains("..")
+        && id.len() <= 128
+}
+
+/// `true` if `id` is a safe reference: a safe local ID, optionally qualified
+/// with a valid namespace (`NS:ID`) (LLR-0049).
+// REQ: LLR-0049
+pub fn is_safe_reference(id: &str) -> bool {
+    match id.split_once(':') {
+        Some((ns, local)) => is_valid_namespace(ns) && is_safe_id(local),
+        None => is_safe_id(id),
+    }
+}
+
 /// Split `NS:ID` into `(Some("NS"), "ID")`; anything else is `(None, id)`.
 // REQ: LLR-0043
 pub fn split_namespace(id: &str) -> (Option<&str>, &str) {

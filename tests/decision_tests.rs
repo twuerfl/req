@@ -356,7 +356,7 @@ fn mcp_import_drafts_only() {
     ); // HLR-0002
     let server = ReqServer::new(engine(&p));
     let import = |json: &str| {
-        let path = tmp.path().join("import.json");
+        let path = p.join("import.json"); // MCP paths must lie inside the project
         fs::write(&path, json).unwrap();
         server.req_import(Parameters(ImportInput {
             input: path.to_string_lossy().into_owned(),

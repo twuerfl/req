@@ -240,6 +240,23 @@ impl ReqServer {
         f(&guard).map_err(engine_err)
     }
 
+    /// Resolve an MCP path parameter: relative paths are taken from the
+    /// project root, and the result must lie inside the project (LLR-0049).
+    // REQ: LLR-0049
+    fn project_path(&self, path: &str) -> Result<PathBuf, ErrorData> {
+        let base = self.with_engine(|e| Ok(e.base.clone()))?;
+        let abs = |p: &std::path::Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let root = req_engine::bundle::lexical(&abs(&base));
+        let resolved = req_engine::bundle::lexical(&abs(&base.join(path)));
+        if !resolved.starts_with(&root) {
+            return Err(ErrorData::invalid_params(
+                format!("refused: '{path}' is outside the project"),
+                None,
+            ));
+        }
+        Ok(resolved)
+    }
+
     /// Serialize a value to pretty JSON, mapping errors to ErrorData.
     fn to_json<T: Serialize>(value: &T) -> Result<String, ErrorData> {
         serde_json::to_string_pretty(value)
@@ -334,10 +351,20 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<PublishInput>,
     ) -> Result<CallToolResult, ErrorData> {
+        let output = input
+            .output
+            .as_deref()
+            .map(|p| self.project_path(p))
+            .transpose()?;
+        let evidence = input
+            .evidence
+            .iter()
+            .map(|p| self.project_path(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let result = self.with_engine(|e| {
             let opts = req_engine::bundle::PublishOptions {
-                output: input.output.as_deref().map(|p| e.base.join(p)),
-                evidence: input.evidence.iter().map(|p| e.base.join(p)).collect(),
+                output,
+                evidence,
                 allow_dirty: input.allow_dirty,
                 // Approval evidence needs network access; not offered via MCP.
                 approvals: None,
@@ -432,8 +459,8 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<AuditCoverageInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let report_path = std::path::Path::new(&input.report);
-        let scores = self.with_engine(|e| e.audit_coverage(report_path))?;
+        let report_path = self.project_path(&input.report)?;
+        let scores = self.with_engine(|e| e.audit_coverage(&report_path))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &scores,
         )?)]))
@@ -498,7 +525,7 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<ImportInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let path = PathBuf::from(&input.input);
+        let path = self.project_path(&input.input)?;
         let reqs = self
             .with_engine(|e| e.import_drafts(&path, &input.format, input.provenance.as_deref()))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
@@ -514,7 +541,7 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<ImportAiInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let path = PathBuf::from(&input.input);
+        let path = self.project_path(&input.input)?;
         let suggestions = req_engine::ai_import::load_suggestions(&path).map_err(engine_err)?;
         let options = ImportOptions {
             dry_run: input.dry_run,
@@ -577,8 +604,8 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<AuditMutationInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let report_path = std::path::Path::new(&input.report);
-        let report = self.with_engine(|e| e.audit_mutation(report_path))?;
+        let report_path = self.project_path(&input.report)?;
+        let report = self.with_engine(|e| e.audit_mutation(&report_path))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &report,
         )?)]))
@@ -592,8 +619,16 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<AuditExportContextInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mutation_path = input.mutation.as_ref().map(PathBuf::from);
-        let coverage_path = input.coverage.as_ref().map(PathBuf::from);
+        let mutation_path = input
+            .mutation
+            .as_deref()
+            .map(|p| self.project_path(p))
+            .transpose()?;
+        let coverage_path = input
+            .coverage
+            .as_deref()
+            .map(|p| self.project_path(p))
+            .transpose()?;
         let bundle = self.with_engine(|e| {
             e.audit_export(
                 &input.id,

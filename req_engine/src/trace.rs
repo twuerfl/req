@@ -69,12 +69,18 @@ impl TraceGraph {
     /// mark their namespaces as known (LLR-0044). External requirements are
     /// context only: they carry no coverage or gap expectations of their own.
     // REQ: LLR-0044
+    // REQ: LLR-0049
     pub fn with_external(
         mut self,
         external: Vec<Requirement>,
         namespaces: std::collections::BTreeSet<String>,
     ) -> Self {
         for req in external {
+            // Pulled or collected requirements never replace existing ones
+            // (LLR-0049).
+            if self.requirements.contains_key(&req.id) {
+                continue;
+            }
             for parent in req.parents() {
                 self.children
                     .entry(parent.to_string())

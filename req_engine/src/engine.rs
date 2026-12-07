@@ -331,6 +331,47 @@ impl ReqEngine {
             .collect()
     }
 
+    /// Refuse requirements whose ID or parents are unsafe to write (LLR-0049).
+    // REQ: LLR-0049
+    fn ensure_safe(&self, requirements: &[Requirement]) -> Result<()> {
+        for req in requirements {
+            if !req_lib::namespace::is_safe_id(&req.id) {
+                return Err(Error::InvalidIdFormat(req.id.clone()));
+            }
+            if let Some(bad) = req
+                .parents()
+                .into_iter()
+                .chain(req.parent_hashes.keys().map(String::as_str))
+                .find(|p| !req_lib::namespace::is_safe_reference(p))
+            {
+                return Err(Error::InvalidIdFormat(format!(
+                    "{bad} (parent of {})",
+                    req.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// `req publish` never writes into the requirements directory or into
+    /// `.req/` outside `.req/bundle/` (LLR-0049).
+    // REQ: LLR-0049
+    fn ensure_bundle_target(&self, output: &Path) -> Result<()> {
+        let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let out = crate::bundle::lexical(&abs(output));
+        let req_dir = crate::bundle::lexical(&abs(&self.config.requirements_path(&self.base)));
+        let dot_req = crate::bundle::lexical(&abs(&self.base.join(".req")));
+        let bundles = dot_req.join("bundle");
+        if out.starts_with(&req_dir) || (out.starts_with(&dot_req) && !out.starts_with(&bundles)) {
+            return Err(Error::Config(format!(
+                "refused: {} is inside the requirements directory or .req/ \
+                 (bundles go to .req/bundle/ or outside these directories)",
+                output.display()
+            )));
+        }
+        Ok(())
+    }
+
     /// Reject IDs of pulled upstream requirements for write operations.
     fn ensure_local(&self, id: &str) -> Result<()> {
         if req_lib::namespace::foreign_namespace(id, self.namespace()).is_some() {
@@ -408,10 +449,12 @@ impl ReqEngine {
 
     /// Write requirement files below the configured `requirements_dir`.
     // REQ: LLR-0008
+    // REQ: LLR-0049
     pub fn write_requirement_files(&self, requirements: &[Requirement]) -> Result<()> {
         for req in requirements {
             self.ensure_local(&req.id)?;
         }
+        self.ensure_safe(requirements)?;
         self.markdown()
             .write_to_requirements_dir(requirements, &self.config.requirements_path(&self.base))
     }
@@ -421,6 +464,7 @@ impl ReqEngine {
     /// Parent links are (re-)confirmed: every requirement records the
     /// current hash of its parents, which may be part of the same batch.
     // REQ: LLR-0041
+    // REQ: LLR-0049
     pub fn store_requirements(&self, requirements: &[Requirement]) -> Result<()> {
         let mut requirements = requirements.to_vec();
         self.canonicalize(&mut requirements);
@@ -428,6 +472,7 @@ impl ReqEngine {
         for req in requirements {
             self.ensure_local(&req.id)?;
         }
+        self.ensure_safe(requirements)?;
         for req in requirements {
             self.cache.upsert_requirement(req)?;
         }
@@ -880,6 +925,7 @@ impl ReqEngine {
             .output
             .clone()
             .unwrap_or_else(|| crate::bundle::default_path(&self.base, &ns));
+        self.ensure_bundle_target(&output)?;
         let (commit, dirty) =
             crate::bundle::git_state(&self.base, relative_to(&self.base, &output).as_deref())?;
         if dirty && !opts.allow_dirty {
@@ -1794,11 +1840,15 @@ impl ReqEngine {
     /// target file exists, nothing is written.
     // REQ: LLR-0012
     // REQ: LLR-0041
+    // REQ: LLR-0049
     pub fn create_requirements(&self, requirements: &[Requirement]) -> Result<Vec<Requirement>> {
         let mut requirements = requirements.to_vec();
         self.canonicalize(&mut requirements);
         for req in &requirements {
             self.ensure_local(&req.id)?;
+        }
+        self.ensure_safe(&requirements)?;
+        for req in &requirements {
             if self.requirement_path(req).exists() || self.cache.requirement_exists(&req.id)? {
                 return Err(Error::DuplicateId(req.id.clone()));
             }
