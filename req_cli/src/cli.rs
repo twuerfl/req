@@ -524,6 +524,9 @@ impl Cli {
                 r.changed.len(),
                 r.removed.len()
             );
+            if !r.ancestors.is_empty() {
+                println!("  with ancestors: {}", r.ancestors.join(", "));
+            }
         }
         if results
             .iter()

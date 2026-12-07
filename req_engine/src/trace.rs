@@ -112,6 +112,36 @@ impl TraceGraph {
         self.requirements.get(id)
     }
 
+    /// Every path from a root requirement down to `id`, following all
+    /// parents (cycles and missing parents end a path), sorted.
+    // REQ: LLR-0044
+    pub fn root_paths(&self, id: &str) -> Vec<Vec<String>> {
+        fn walk(graph: &TraceGraph, id: &str, seen: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+            seen.push(id.to_string());
+            let parents: Vec<&str> = graph
+                .requirements
+                .get(id)
+                .map(|r| r.parents())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| graph.requirements.contains_key(*p) && !seen.iter().any(|s| s == p))
+                .collect();
+            if parents.is_empty() {
+                out.push(seen.iter().rev().cloned().collect());
+            }
+            for p in parents {
+                walk(graph, p, seen, out);
+            }
+            seen.pop();
+        }
+        let mut out = Vec::new();
+        if self.requirements.contains_key(id) {
+            walk(self, id, &mut Vec::new(), &mut out);
+        }
+        out.sort();
+        out
+    }
+
     /// Get children of a requirement
     pub fn get_children(&self, id: &str) -> Vec<&Requirement> {
         self.children
@@ -680,6 +710,16 @@ impl TraceGraph {
                     cr.line,
                     cr.line_end.map(|e| format!("-{}", e)).unwrap_or_default()
                 ));
+            }
+        }
+
+        // Up to the root across repositories (HLR-0017): shown only when a
+        // path leaves the local namespace, so single-repository output is
+        // unchanged.
+        let paths = self.root_paths(req_id);
+        if paths.iter().flatten().any(|id| is_namespaced(id)) {
+            for path in &paths {
+                output.push_str(&format!("\n{}  root path: {}", indent, path.join(" → ")));
             }
         }
 

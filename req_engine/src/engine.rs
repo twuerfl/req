@@ -318,7 +318,16 @@ impl ReqEngine {
         specs
             .iter()
             .filter(|s| id.is_none_or(|i| s.id == i))
-            .map(|s| crate::upstream::pull(&self.base, &req_dir, s, allow_dirty))
+            .map(|s| {
+                crate::upstream::pull(
+                    &self.base,
+                    &req_dir,
+                    s,
+                    allow_dirty,
+                    specs,
+                    self.namespace(),
+                )
+            })
             .collect()
     }
 
@@ -794,6 +803,7 @@ impl ReqEngine {
         let mut upstream: Vec<BundleUpstream> = lock
             .upstream
             .into_iter()
+            .filter(|u| u.via.is_none()) // ancestors are the upstream's business
             .map(|u| BundleUpstream {
                 id: u.id,
                 commit: u.commit,

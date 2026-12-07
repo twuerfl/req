@@ -294,7 +294,10 @@ BLAKE3 hash per file plus a content hash (IDs, titles, texts, statuses) in
 can then use `parent: SYS:HLR-0001`; when a later pull changes that
 requirement, its local children become suspect. `req check` fails if
 `requirements/external/` no longer matches the lock, and external requirements
-are read-only. `req pull` refuses an upstream with uncommitted changes unless
+are read-only. `req pull` also brings the baselines the upstream pulled itself (marked
+`via` in the lock), so `req trace` shows the path up to the root across all
+levels, e.g. `root path: TOP:HLR-0001 → SYS:LLR-0001 → LLR-0001`.
+`req pull` refuses an upstream with uncommitted changes unless
 `--allow-dirty` is given, and never accesses the network.
 
 ## Trace Bundles
