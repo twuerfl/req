@@ -1570,10 +1570,18 @@ impl Cli {
         Ok(())
     }
 
+    // REQ: LLR-0013
     fn cmd_check_provenance(&self, base: &std::path::Path) -> anyhow::Result<()> {
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
-        let violations = req_engine::provenance::check_all_provenance(base, engine.cache())?;
+        let violations = engine.check_provenance()?;
 
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&violations)?);
+            if self.strict && !violations.is_empty() {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         if violations.is_empty() {
             println!("{}", "✓ All requirements have valid provenance".green());
             return Ok(());
@@ -1584,7 +1592,7 @@ impl Cli {
         println!();
 
         for v in &violations {
-            println!("{} {}: {}", "✗".red(), v.req_id, v.reason);
+            println!("{} {}: {} ({})", "✗".red(), v.req_id, v.reason, v.file);
         }
 
         println!();

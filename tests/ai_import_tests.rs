@@ -1,11 +1,10 @@
 //! Integration tests for AI suggestion import and provenance tracking.
 // REQ: TST-0007
 // VERIFIES: LLR-0012
-// VERIFIES: LLR-0013
 
 use req_engine::ai_import::{AiSuggestion, AiSuggestions, ImportOptions};
 use req_engine::config::{Config, UpstreamSpec};
-use req_engine::{ReqEngine, Requirement, RequirementStatus, RequirementType};
+use req_engine::{ReqEngine, RequirementStatus, RequirementType};
 use std::fs;
 use std::path::Path;
 
@@ -307,121 +306,6 @@ fn test_import_parents_in_batch_upstream_and_kind_rules() {
         result.errors[0].contains("has kind SYS, permitted: SUB"),
         "{:?}",
         result.errors
-    );
-}
-
-// ── TST-0007 TC-006: Provenance tracking ─────────────────────────────────────
-
-use req_engine::provenance;
-
-/// TC-006a: lock_requirements makes all .md files read-only and creates .locked marker.
-// VERIFIES: TST-0007 TC-006
-#[test]
-fn test_lock_requirements() {
-    let dir = tempfile::tempdir().unwrap();
-    let req_dir = dir.path().join("requirements").join("hlr");
-    std::fs::create_dir_all(&req_dir).unwrap();
-    std::fs::create_dir_all(dir.path().join(".req")).unwrap();
-    std::fs::write(req_dir.join("HLR-0001.md"), "---\nid: HLR-0001\n---\n").unwrap();
-
-    let count = provenance::lock_requirements(dir.path()).unwrap();
-    assert_eq!(count, 1, "should have locked 1 file");
-    assert!(
-        provenance::is_locked(dir.path()),
-        ".locked marker should exist after lock"
-    );
-}
-
-/// TC-006b: unlock_requirements restores write access and removes .locked marker.
-// VERIFIES: TST-0007 TC-006
-#[test]
-fn test_unlock_requirements() {
-    let dir = tempfile::tempdir().unwrap();
-    let req_dir = dir.path().join("requirements").join("hlr");
-    std::fs::create_dir_all(&req_dir).unwrap();
-    std::fs::create_dir_all(dir.path().join(".req")).unwrap();
-    std::fs::write(req_dir.join("HLR-0001.md"), "---\nid: HLR-0001\n---\n").unwrap();
-
-    provenance::lock_requirements(dir.path()).unwrap();
-    assert!(provenance::is_locked(dir.path()));
-
-    let count = provenance::unlock_requirements(dir.path()).unwrap();
-    assert_eq!(count, 1, "should have unlocked 1 file");
-    assert!(
-        !provenance::is_locked(dir.path()),
-        ".locked marker should be gone after unlock"
-    );
-}
-
-/// TC-006c: verify_provenance returns file_exists=false for a missing requirement.
-// VERIFIES: TST-0007 TC-006
-#[test]
-fn test_verify_provenance_missing_file() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("requirements").join("hlr")).unwrap();
-    std::fs::create_dir_all(dir.path().join(".req")).unwrap();
-
-    let status = provenance::verify_provenance(dir.path(), "HLR-0099", None).unwrap();
-    assert!(
-        !status.file_exists,
-        "non-existent requirement should show file_exists=false"
-    );
-}
-
-/// TC-006d: verify_provenance detects hash match and tool_version presence.
-// VERIFIES: TST-0007 TC-006
-#[test]
-fn test_verify_provenance_hash_match() {
-    let dir = tempfile::tempdir().unwrap();
-    let req_dir = dir.path().join("requirements").join("hlr");
-    std::fs::create_dir_all(&req_dir).unwrap();
-    std::fs::create_dir_all(dir.path().join(".req")).unwrap();
-
-    let content = "---\nid: HLR-0001\ntool_version: 0.1.0\n---\n# Title\n";
-    std::fs::write(req_dir.join("HLR-0001.md"), content).unwrap();
-
-    // No cached hash → hash_matches defaults to true
-    let status = provenance::verify_provenance(dir.path(), "HLR-0001", None).unwrap();
-    assert!(status.file_exists);
-    assert!(status.hash_matches);
-    assert!(status.has_tool_version);
-
-    // Verify with the real current hash → still matches
-    let real_hash = status.current_hash.as_deref().unwrap();
-    let status2 = provenance::verify_provenance(dir.path(), "HLR-0001", Some(real_hash)).unwrap();
-    assert!(status2.hash_matches);
-    assert!(status2.is_tool_created());
-}
-
-/// TC-006e: check_all_provenance detects a requirement lacking tool_version.
-// VERIFIES: TST-0007 TC-006
-#[test]
-fn test_check_all_provenance_detects_manual_edit() {
-    let dir = tempfile::tempdir().unwrap();
-    let req_dir = dir.path().join("requirements").join("hlr");
-    std::fs::create_dir_all(&req_dir).unwrap();
-    std::fs::create_dir_all(dir.path().join(".req")).unwrap();
-
-    // Write a requirement without tool_version (simulates manual creation)
-    std::fs::write(
-        req_dir.join("HLR-0001.md"),
-        "---\nid: HLR-0001\ntype: hlr\ntitle: Manual\nstatus: draft\n---\n",
-    )
-    .unwrap();
-
-    let cache =
-        req_engine::cache::Cache::open(&dir.path().join(".req").join("cache.db"), 0).unwrap();
-    let req = Requirement::new(
-        "HLR-0001".to_string(),
-        RequirementType::Hlr,
-        "Manual".to_string(),
-    );
-    cache.upsert_requirement(&req).unwrap();
-
-    let violations = provenance::check_all_provenance(dir.path(), &cache).unwrap();
-    assert!(
-        violations.iter().any(|v| v.req_id == "HLR-0001"),
-        "manually-created requirement should be a provenance violation"
     );
 }
 

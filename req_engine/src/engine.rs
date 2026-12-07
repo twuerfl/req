@@ -424,6 +424,8 @@ impl ReqEngine {
         Ok(changed)
     }
 
+    // REQ: LLR-0013
+    // REQ: LLR-0041
     fn confirm_loaded(&self, id: &str) -> Result<bool> {
         let req = self
             .cache
@@ -437,9 +439,12 @@ impl ReqEngine {
             .clone()
             .unwrap_or_else(|| self.requirement_path(&req));
         let original = std::fs::read_to_string(&path)?;
-        let updated = crate::adapter::markdown::set_parent_hashes_in_content(&original, &stamped)?;
+        let mut updated =
+            crate::adapter::markdown::set_parent_hashes_in_content(&original, &stamped)?;
         let changed = updated != original;
         if changed {
+            // A file the tool changes carries the tool's version (LLR-0013).
+            updated = crate::adapter::markdown::set_tool_version_in_content(&updated)?;
             std::fs::write(&path, updated)?;
         }
         self.cache.upsert_requirement(&stamped)?;
@@ -456,6 +461,22 @@ impl ReqEngine {
     ///
     /// Returns `Err(RequirementNotFound)` if the ID is unknown.
     // REQ: LLR-0035
+    /// Requirement files without `tool_version` (LLR-0013), from the files on
+    /// disk, sorted by ID.
+    // REQ: LLR-0013
+    pub fn check_provenance(&self) -> Result<Vec<crate::provenance::ProvenanceViolation>> {
+        let mut reqs = self.read_local_requirements();
+        self.canonicalize(&mut reqs);
+        let files = reqs.into_iter().map(|r| {
+            let path = r
+                .source_file
+                .clone()
+                .unwrap_or_else(|| self.requirement_path(&r));
+            (r.id, path)
+        });
+        crate::provenance::check_files(&self.base, files)
+    }
+
     /// Remove for an AI assistant (LLR-0048): only `draft` requirements;
     /// `force` skips the dependency check but not this rule.
     // REQ: LLR-0048

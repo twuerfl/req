@@ -106,7 +106,7 @@ req gaps
 | `collect [ID]` | Collect downstream trace bundles |
 | `approvals --host github\|gitlab` | Show approvals of the changes since the last bundle |
 | `migrate` | Upgrade requirement files to the current schema version |
-| `check-provenance` | Validate that all requirements have `tool_version` provenance |
+| `check-provenance` | List requirement files without `tool_version` (written outside the tool); `-f json` for audit, fails with `--strict` |
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
 | `ci <type>` | Generate CI workflow files (GitHub Actions, GitLab CI, …) |
 | `audit <subcommand>` | AI output integrity auditing (see below) |

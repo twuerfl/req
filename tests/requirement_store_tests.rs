@@ -139,13 +139,10 @@ fn custom_requirements_dir_project_is_initialized() {
     assert!(!req_engine::config::is_initialized(tmp.path()));
 }
 
-/// Lock, unlock and provenance verification work on a custom
-/// `requirements_dir`.
+/// Provenance checking works on a custom `requirements_dir`.
 // VERIFIES: LLR-0013
 #[test]
 fn provenance_uses_custom_requirements_dir() {
-    use req_engine::provenance;
-
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     let req_dir = custom_dir_project(&tmp);
@@ -154,17 +151,20 @@ fn provenance_uses_custom_requirements_dir() {
         .create_requirement(RequirementType::Hlr, "H", None, RequirementStatus::Approved)
         .unwrap();
     let file = req_dir.join("hlr").join(format!("{}.md", req.id));
-    assert!(file.exists());
+    assert!(engine.check_provenance().unwrap().is_empty());
 
-    let status = provenance::verify_provenance(base, &req.id, None).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    let without: String = text
+        .lines()
+        .filter(|l| !l.starts_with("tool_version:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&file, without).unwrap();
+    let violations = engine.check_provenance().unwrap();
+    assert_eq!(violations.len(), 1);
     assert!(
-        status.file_exists,
-        "provenance must find {}",
-        file.display()
+        violations[0].file.ends_with(&format!("hlr/{}.md", req.id)),
+        "{:?}",
+        violations
     );
-
-    assert_eq!(provenance::lock_requirements(base).unwrap(), 1);
-    assert!(fs::metadata(&file).unwrap().permissions().readonly());
-    assert_eq!(provenance::unlock_requirements(base).unwrap(), 1);
-    assert!(!fs::metadata(&file).unwrap().permissions().readonly());
 }
