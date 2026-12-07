@@ -456,6 +456,23 @@ impl ReqEngine {
     ///
     /// Returns `Err(RequirementNotFound)` if the ID is unknown.
     // REQ: LLR-0035
+    /// Remove for an AI assistant (LLR-0048): only `draft` requirements;
+    /// `force` skips the dependency check but not this rule.
+    // REQ: LLR-0048
+    pub fn remove_draft(&self, id: &str, cache_only: bool, force: bool) -> Result<RemoveResult> {
+        let local = self.local_id(id);
+        let status = match self.local_requirement_map().get(&local) {
+            Some(r) => Some(r.status),
+            None => self.cache.get_requirement(&local)?.map(|r| r.status),
+        };
+        if let Some(status) = status.filter(|s| *s != RequirementStatus::Draft) {
+            return Err(Error::Config(format!(
+                "refused: {local} is {status}; only a person may remove it"
+            )));
+        }
+        self.remove_requirement(id, cache_only, force)
+    }
+
     pub fn remove_requirement(
         &self,
         id: &str,
@@ -1125,6 +1142,7 @@ impl ReqEngine {
     /// Compare the requirement files at `git_ref` with the working tree and
     /// list the source files changed since `git_ref`.
     // REQ: LLR-0042
+    // REQ: LLR-0048
     pub fn diff_against(&self, git_ref: &str) -> Result<crate::diff::RequirementDiff> {
         let req_dir = self.config.requirements_path(&self.base);
         let adapter = self.markdown();
@@ -1143,6 +1161,10 @@ impl ReqEngine {
         self.canonicalize(&mut old);
         self.canonicalize(&mut new);
         let mut diff = crate::diff::diff_requirements(&old, &new);
+        diff.decisions = crate::diff::requirement_decisions(&old, &new);
+        diff.decisions
+            .extend(crate::diff::file_decisions(&self.base, git_ref)?);
+        diff.decisions.sort();
         diff.base_ref = git_ref.to_string();
         diff.unreadable = unreadable;
         diff.source_files_changed = crate::diff::changed_source_files(&self.base, git_ref)?;
@@ -1541,14 +1563,65 @@ impl ReqEngine {
         format: &str,
         provenance: Option<&str>,
     ) -> Result<Vec<Requirement>> {
-        let requirements = match format {
+        let requirements = self.read_import(input, format)?;
+        self.store_import(requirements, input, provenance)
+    }
+
+    /// Read the requirements of an import file in canonical form.
+    fn read_import(&self, input: &Path, format: &str) -> Result<Vec<Requirement>> {
+        let mut requirements = match format {
             "json" => JsonAdapter::with_kinds(self.kinds().clone()).read(input)?,
             "markdown" | "md" => self.markdown().read(input)?,
             _ => return Err(Error::Config(format!("Unknown import format: {}", format))),
         };
-
-        let mut requirements = requirements;
         self.canonicalize(&mut requirements);
+        Ok(requirements)
+    }
+
+    /// Import for an AI assistant (LLR-0048): creates new requirements and
+    /// updates existing `draft` ones only, always as `draft`. A batch that
+    /// would touch a requirement that is not `draft` is refused as a whole.
+    // REQ: LLR-0048
+    pub fn import_drafts(
+        &self,
+        input: &Path,
+        format: &str,
+        provenance: Option<&str>,
+    ) -> Result<Vec<Requirement>> {
+        let mut requirements = self.read_import(input, format)?;
+        let existing = self.local_requirement_map();
+        let mut decided: Vec<String> = Vec::new();
+        for req in &requirements {
+            let current = match existing.get(&req.id) {
+                Some(r) => Some(r.status),
+                None => self.cache.get_requirement(&req.id)?.map(|r| r.status),
+            };
+            if current.is_some_and(|s| s != RequirementStatus::Draft) {
+                decided.push(req.id.clone());
+            }
+        }
+        if !decided.is_empty() {
+            decided.sort();
+            return Err(Error::Config(format!(
+                "refused: the import would change requirements that are not draft ({}); \
+                 only a person may change them",
+                decided.join(", ")
+            )));
+        }
+        for req in &mut requirements {
+            req.status = RequirementStatus::Draft;
+        }
+        self.store_import(requirements, input, provenance)
+    }
+
+    /// Store imported requirements and record their source (LLR-0037).
+    fn store_import(
+        &self,
+        requirements: Vec<Requirement>,
+        input: &Path,
+        provenance: Option<&str>,
+    ) -> Result<Vec<Requirement>> {
+        let mut requirements = requirements;
         if let Some(p) = provenance {
             for req in &mut requirements {
                 req.attributes

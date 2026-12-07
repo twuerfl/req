@@ -96,4 +96,10 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
-          req check --diff "origin/$BASE_REF"
+          req check --diff "origin/$BASE_REF" | tee req-diff.txt
+          {
+            echo "## Requirement changes"
+            echo '```'
+            sed -n '/^Requirement changes/,$p' req-diff.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

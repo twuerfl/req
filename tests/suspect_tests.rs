@@ -340,13 +340,10 @@ fn run(base: &Path, args: &[&str]) -> (bool, String) {
 }
 
 /// TC-0044-09 — `req gaps` lists suspect links, `req check --strict` fails
-/// on them, and `req confirm` / the MCP tool `req_confirm` clear them.
+/// on them, and `req confirm` clears them.
 // VERIFIES: LLR-0041
 #[test]
-fn cli_and_mcp_report_and_confirm_suspect_links() {
-    use req_mcp::server::{ConfirmInput, ReqServer};
-    use rmcp::handler::server::wrapper::Parameters;
-
+fn cli_reports_and_confirms_suspect_links() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     {
@@ -374,16 +371,10 @@ fn cli_and_mcp_report_and_confirm_suspect_links() {
     let (ok, out) = run(base, &["confirm"]);
     assert!(!ok, "ID or --all required: {out}");
 
-    let server = ReqServer::new(ReqEngine::open(base).unwrap());
-    let result = server
-        .req_confirm(Parameters(ConfirmInput {
-            id: None,
-            all: true,
-        }))
-        .unwrap();
-    let text = format!("{:?}", result.content);
-    assert!(text.contains("LLR-0002"), "{text}");
-    drop(server);
+    // Confirming is a person's decision: CLI only, not offered via MCP
+    // (LLR-0048).
+    let (ok, out) = run(base, &["confirm", "--all"]);
+    assert!(ok && out.contains("LLR-0002"), "{out}");
 
     let (_, out) = run(base, &["check"]);
     assert!(!out.contains("suspect"), "{out}");

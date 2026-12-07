@@ -83,7 +83,7 @@ pub struct CreateRequirementInput {
     /// Parent requirement ID (required for LLR; optional otherwise)
     #[serde(default)]
     pub parent: Option<String>,
-    /// Status: `"draft"` (default), `"approved"`, `"deprecated"`, `"rejected"`
+    /// Status: only `"draft"` (default) is accepted via MCP (LLR-0048)
     #[serde(default = "default_status")]
     pub status: String,
 }
@@ -143,17 +143,6 @@ pub struct PublishInput {
     /// Publish despite uncommitted changes (recorded in the bundle)
     #[serde(default)]
     pub allow_dirty: bool,
-}
-
-/// Input for `req_confirm`
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct ConfirmInput {
-    /// Requirement ID whose parent links to confirm (e.g. `"LLR-0042"`)
-    #[serde(default)]
-    pub id: Option<String>,
-    /// Confirm every requirement that has parents
-    #[serde(default)]
-    pub all: bool,
 }
 
 /// Input for `req_import`
@@ -453,8 +442,9 @@ impl ReqServer {
 
     /// Create a new requirement (HLR/LLR/TST) on disk and in the cache.
     #[tool(
-        description = "Create a new requirement. Requires type (hlr/llr/tst), title, optional parent ID, and status (default draft). Returns the created Requirement as JSON."
+        description = "Propose a new requirement as draft. Requires type (hlr/llr/tst), title and optional parent ID; `status` must be draft (approving is a decision for a person). Returns the created Requirement as JSON."
     )]
+    // REQ: LLR-0048
     pub fn req_create_requirement(
         &self,
         Parameters(input): Parameters<CreateRequirementInput>,
@@ -466,6 +456,16 @@ impl ReqServer {
         let status = RequirementStatus::from_str(&input.status).ok_or_else(|| {
             ErrorData::invalid_params(format!("unknown status: {}", input.status), None)
         })?;
+        // AI assistants propose; status decisions are a person's.
+        if status != RequirementStatus::Draft {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "refused: requirements created via MCP are draft; setting '{}' is a decision for a person",
+                    input.status
+                ),
+                None,
+            ));
+        }
         let req = self.with_engine(|e| {
             e.create_requirement(req_type, &input.title, input.parent.as_deref(), status)
         })?;
@@ -476,57 +476,32 @@ impl ReqServer {
 
     /// Remove a requirement from disk and/or the cache.
     #[tool(
-        description = "Remove a requirement by ID. `cache_only` purges cache entries without deleting the .md file; the next scan reloads it while the file exists. `force` skips the dependent-check. Returns the RemoveResult as JSON."
+        description = "Remove a draft requirement by ID (requirements that are not draft can only be removed by a person). `cache_only` purges cache entries without deleting the .md file; the next scan reloads it while the file exists. `force` skips the dependent-check. Returns the RemoveResult as JSON."
     )]
+    // REQ: LLR-0048
     pub fn req_remove(
         &self,
         Parameters(input): Parameters<RemoveInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let result =
-            self.with_engine(|e| e.remove_requirement(&input.id, input.cache_only, input.force))?;
+            self.with_engine(|e| e.remove_draft(&input.id, input.cache_only, input.force))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))
     }
 
-    /// Re-confirm parent links (clears suspect links).
-    #[tool(
-        description = "Re-confirm the parent links of a requirement after reviewing its changed parents: records the parents' current content hash in the file (`parent_hashes`). Pass `id`, or `all: true` for every requirement with parents. Returns the IDs whose file changed as JSON."
-    )]
-    // REQ: LLR-0041
-    pub fn req_confirm(
-        &self,
-        Parameters(input): Parameters<ConfirmInput>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let changed: Vec<String> = match (&input.id, input.all) {
-            (_, true) => self.with_engine(|e| e.confirm_all())?,
-            (Some(id), false) => {
-                if self.with_engine(|e| e.confirm(id))? {
-                    vec![id.clone()]
-                } else {
-                    Vec::new()
-                }
-            }
-            (None, false) => {
-                return Err(ErrorData::invalid_params("pass `id` or `all: true`", None));
-            }
-        };
-        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
-            &changed,
-        )?)]))
-    }
-
     /// Import requirements from a Markdown or JSON file.
     #[tool(
-        description = "Import requirements from a file. `format` is markdown (default) or json. Optional `provenance` records the origin for audit trails. Returns the imported requirements as JSON."
+        description = "Import requirements from a file as drafts. Creates new requirements and updates existing draft ones; an import touching a requirement that is not draft is refused as a whole. `format` is markdown (default) or json. Optional `provenance` records the origin for audit trails. Returns the imported requirements as JSON."
     )]
+    // REQ: LLR-0048
     pub fn req_import(
         &self,
         Parameters(input): Parameters<ImportInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = PathBuf::from(&input.input);
-        let reqs =
-            self.with_engine(|e| e.import(&path, &input.format, input.provenance.as_deref()))?;
+        let reqs = self
+            .with_engine(|e| e.import_drafts(&path, &input.format, input.provenance.as_deref()))?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &reqs,
         )?)]))

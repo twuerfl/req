@@ -10,9 +10,9 @@
 //!
 //! ### Requirements lifecycle
 //! - `req_init`                — initialise a new project (no-op if already done)
-//! - `req_create_requirement`  — create an HLR/LLR/TST on disk and in cache
-//! - `req_remove`              — remove a requirement from disk and/or cache
-//! - `req_import`              — import requirements from Markdown/JSON
+//! - `req_create_requirement`  — propose an HLR/LLR/TST (draft only)
+//! - `req_remove`              — remove a draft requirement from disk and/or cache
+//! - `req_import`              — import requirements from Markdown/JSON as drafts
 //! - `req_import_ai`           — import AI-generated suggestions (forced draft)
 //! - `req_migrate`             — upgrade requirement files to current schema
 //!
