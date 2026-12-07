@@ -690,8 +690,14 @@ impl ReqEngine {
                 problems.join("; ")
             )));
         }
-        let mut upstream: Vec<BundleUpstream> = self
-            .upstream_lock()?
+        let lock = self.upstream_lock()?;
+        if let Some(old) = lock.upstream.iter().find(|u| u.content.is_empty()) {
+            return Err(Error::Config(format!(
+                "upstream.lock has no content hash for '{}'; run `req pull` again",
+                old.id
+            )));
+        }
+        let mut upstream: Vec<BundleUpstream> = lock
             .upstream
             .into_iter()
             .map(|u| BundleUpstream {
@@ -699,6 +705,7 @@ impl ReqEngine {
                 commit: u.commit,
                 dirty: u.dirty,
                 baseline: u.baseline,
+                content: u.content,
             })
             .collect();
         upstream.sort_by(|a, b| a.id.cmp(&b.id));

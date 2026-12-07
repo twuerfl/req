@@ -343,6 +343,20 @@ fn check_verifies_external_against_lock() {
     let engine = f.engine();
     assert!(messages(&engine).is_empty(), "{:?}", messages(&engine));
 
+    // The content hash in the lock is checked against the pulled files.
+    let lock_file = lock_path(&f.local);
+    let original = fs::read_to_string(&lock_file).unwrap();
+    let lock = read_lock(&f.local).unwrap();
+    assert_eq!(lock.upstream[0].content.len(), 64);
+    fs::write(
+        &lock_file,
+        original.replace(&lock.upstream[0].content, &"0".repeat(64)),
+    )
+    .unwrap();
+    assert!(messages(&engine).iter().any(|(s, m)| *s == Severity::Error
+        && m == "upstream.lock: content hash of 'SYS' does not match its files"));
+    fs::write(&lock_file, original).unwrap();
+
     let one = f.external_file("hlr/HLR-0001.md");
     fs::write(&one, fs::read_to_string(&one).unwrap() + "\nedited\n").unwrap();
     fs::remove_file(f.external_file("hlr/HLR-0003.md")).unwrap();

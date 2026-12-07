@@ -250,7 +250,10 @@ fn broken_chains_are_rejected() {
         "refines SYS:HLR-0099, which does not exist",
     );
     rejected(
-        original.replace("\"bundle_version\": 3", "\"bundle_version\": 1"),
+        original.replace(
+            &format!("\"bundle_version\": {}", req_lib::BUNDLE_VERSION),
+            "\"bundle_version\": 1",
+        ),
         "unsupported bundle_version 1",
     );
     fs::write(&bundle, original).unwrap();
@@ -265,6 +268,36 @@ fn outdated_baselines_and_links() {
     let tmp = TempDir::new().unwrap();
     let (sys, comp) = two_levels(&tmp);
     collect(&sys);
+
+    // A metadata-only change keeps the baseline current: SYS gets an LLR,
+    // COMP catches up, then SYS re-confirms the LLR (only its
+    // `parent_hashes` entry changes, as after an upstream change).
+    add(
+        &sys,
+        RequirementType::Llr,
+        "Brake control",
+        Some("HLR-0001"),
+    );
+    commit_all(&sys);
+    engine(&comp).pull(None, false).unwrap();
+    publish(&comp);
+    let r = &collect(&sys)[0];
+    assert!(!r.outdated_baseline, "{r:?}");
+    let llr = sys.join("requirements/llr/LLR-0001.md");
+    let original = fs::read_to_string(&llr).unwrap();
+    let recorded = engine(&sys)
+        .cache()
+        .get_requirement("LLR-0001")
+        .unwrap()
+        .unwrap()
+        .parent_hashes["HLR-0001"]
+        .clone();
+    fs::write(&llr, original.replace(&recorded, "0123456789abcdef")).unwrap();
+    commit_all(&sys);
+    let r = &collect(&sys)[0];
+    assert!(!r.outdated_baseline && r.outdated_links.is_empty(), "{r:?}");
+    fs::write(&llr, original).unwrap();
+    commit_all(&sys);
 
     // A new approved requirement: baseline outdated, links still current.
     add(&sys, RequirementType::Hlr, "Steering", None);

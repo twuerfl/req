@@ -123,7 +123,8 @@ pub struct LocalNode<'a> {
     pub ns: &'a str,
     /// Local requirements by (canonical) ID.
     pub requirements: &'a HashMap<String, Requirement>,
-    /// Current baseline hash of the local project.
+    /// Current content baseline of the local project
+    /// ([`crate::upstream::current_baseline`]).
     pub baseline: &'a str,
 }
 
@@ -193,7 +194,7 @@ pub fn outdated_baseline(bundle: &TraceBundle, local: &LocalNode) -> bool {
         .upstream
         .iter()
         .find(|u| u.id == local.ns)
-        .is_some_and(|u| u.baseline != local.baseline)
+        .is_some_and(|u| u.content != local.baseline)
 }
 
 /// Collect one downstream bundle into `.req/downstream/` and update the lock.

@@ -58,8 +58,14 @@ pub struct LockedUpstream {
     /// `true` if pulled with `--allow-dirty` from uncommitted changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dirty: bool,
-    /// Hash over all file hashes (see [`baseline_hash`]).
+    /// Hash over all file hashes (see [`baseline_hash`]): integrity of the
+    /// pulled files.
     pub baseline: String,
+    /// Hash over the content hashes of the pulled requirements (see
+    /// [`content_baseline`]): what the files say. Empty in locks written
+    /// before content hashes existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
     /// Requirement kinds of the upstream (empty: built-in kinds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<KindSpec>,
@@ -97,6 +103,48 @@ pub fn baseline_hash(files: &BTreeMap<String, String>) -> String {
         hasher.update(b"\n");
     }
     hasher.finalize().to_hex().to_string()
+}
+
+/// Hash over the sorted `(ID, content hash)` pairs of a baseline. The
+/// content hash (LLR-0041) covers title, text and status only, so metadata
+/// such as re-confirmed `parent_hashes` does not change it.
+// REQ: LLR-0044
+pub fn content_baseline(requirements: &[Requirement], ns: Option<&str>) -> String {
+    let mut pairs: Vec<(String, String)> = requirements
+        .iter()
+        .map(|r| {
+            (
+                req_lib::namespace::canonical_id(&r.id, ns),
+                crate::suspect::content_hash(r),
+            )
+        })
+        .collect();
+    pairs.sort();
+    let mut hasher = blake3::Hasher::new();
+    for (id, hash) in &pairs {
+        hasher.update(id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(hash.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Parse the pulled files of a baseline (path → bytes) as requirements.
+fn parse_files<'a>(
+    files: impl IntoIterator<Item = (&'a String, &'a Vec<u8>)>,
+    kinds: &KindSet,
+    id: &str,
+) -> Result<Vec<Requirement>> {
+    let adapter = MarkdownAdapter::with_kinds(kinds.clone());
+    files
+        .into_iter()
+        .map(|(path, bytes)| {
+            adapter
+                .parse_content(&String::from_utf8_lossy(bytes), None)
+                .map_err(|e| Error::Parse(format!("upstream '{id}': {path}: {e}")))
+        })
+        .collect()
 }
 
 /// Path of the lock file of the project at `base`.
@@ -192,16 +240,20 @@ fn select_files(req_dir: &Path, kinds: &KindSet, id: &str) -> Result<BTreeMap<St
     Ok(files)
 }
 
-/// The baseline hash a downstream `req pull` of the project at `base` would
-/// record now (LLR-0046: detecting bundles built against an older baseline).
+/// The content baseline a downstream `req pull` of the project at `base`
+/// would record now (LLR-0046: detecting bundles built against an older
+/// baseline).
 // REQ: LLR-0046
 pub fn current_baseline(base: &Path, config: &Config) -> Result<String> {
-    let ns = config.namespace()?.unwrap_or_default();
-    let files = select_files(&config.requirements_path(base), &config.kind_set()?, ns)?
-        .iter()
-        .map(|(rel, bytes)| (rel.clone(), file_hash(bytes)))
-        .collect();
-    Ok(baseline_hash(&files))
+    let ns = config.namespace()?;
+    let kinds = config.kind_set()?;
+    let selected = select_files(
+        &config.requirements_path(base),
+        &kinds,
+        ns.unwrap_or_default(),
+    )?;
+    let reqs = parse_files(&selected, &kinds, ns.unwrap_or_default())?;
+    Ok(content_baseline(&reqs, ns))
 }
 
 /// Upstream `HEAD` commit and whether its requirements or config have
@@ -303,6 +355,7 @@ pub fn pull(
         commit: commit.clone(),
         dirty,
         baseline: baseline_hash(&files),
+        content: content_baseline(&parse_files(&selected, &kinds, &spec.id)?, Some(&spec.id)),
         kinds: up.kinds.clone(),
         files: files.clone(),
     };
@@ -390,6 +443,31 @@ pub fn verify(
                     ),
                 )),
                 Some(_) => {}
+            }
+        }
+        if !up.content.is_empty() && actual == up.files {
+            let ext = ext_root.join(&up.id);
+            let bytes: Result<BTreeMap<String, Vec<u8>>> = up
+                .files
+                .keys()
+                .map(|f| Ok((f.clone(), fs::read(ext.join(f))?)))
+                .collect();
+            let content = KindSet::from_specs(&up.kinds)
+                .map_err(Error::Config)
+                .and_then(|kinds| {
+                    Ok(content_baseline(
+                        &parse_files(&bytes?, &kinds, &up.id)?,
+                        Some(&up.id),
+                    ))
+                });
+            if content.as_deref().ok() != Some(up.content.as_str()) {
+                issues.push((
+                    Severity::Error,
+                    format!(
+                        "upstream.lock: content hash of '{}' does not match its files",
+                        up.id
+                    ),
+                ));
             }
         }
         for file in actual.keys().filter(|f| !up.files.contains_key(*f)) {
