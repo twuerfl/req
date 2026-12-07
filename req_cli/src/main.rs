@@ -1,4 +1,5 @@
 use clap::Parser;
+use colored::Colorize;
 use req_cli::cli::Cli;
 
 fn main() {
@@ -6,7 +7,7 @@ fn main() {
     let cli = Cli::parse();
 
     if let Err(e) = cli.run() {
-        eprintln!("Error: {}", e);
+        eprintln!("{}: {}", "Error".red(), e);
         std::process::exit(1);
     }
 }

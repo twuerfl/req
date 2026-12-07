@@ -434,18 +434,8 @@ impl Cli {
             }
         };
 
-        match result {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if self.format == "text" {
-                    eprintln!("{}: {}", "Error".red(), e);
-                }
-                if self.strict {
-                    std::process::exit(1);
-                }
-                Err(e)
-            }
-        }
+        // The caller (`main`) reports the error once.
+        result
     }
 
     fn cmd_init(&self, base: &std::path::Path, name: Option<&str>) -> anyhow::Result<()> {

@@ -380,3 +380,20 @@ fn closed_stdout_pipe_does_not_panic() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+/// TC-007 — an error is reported exactly once.
+// VERIFIES: TST-0027
+#[test]
+fn error_is_reported_once() {
+    let out = req()
+        .args(["trace", "NOPE-0001", "--base", env!("CARGO_MANIFEST_DIR")])
+        .output()
+        .expect("run req");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches("Requirement not found").count(),
+        1,
+        "{stderr}"
+    );
+}
