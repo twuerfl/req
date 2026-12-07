@@ -57,6 +57,22 @@ pub fn normalise_text(s: &str) -> String {
         .to_string()
 }
 
+/// `path` with `.` and `..` components resolved lexically (no file system
+/// access), so `a/b/../c` and `a/c` compare equal (LLR-0049).
+pub fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// `path` relative to `base` with `/` separators, or `None` if it lies
 /// outside `base`.
 pub fn relative_to(base: &Path, path: &Path) -> Option<String> {

@@ -108,6 +108,18 @@ pub fn read_lock(base: &Path) -> Result<DownstreamLock> {
             lock.version
         )));
     }
+    // The IDs name files below `.req/downstream/` (LLR-0049).
+    if let Some(bad) = lock
+        .downstream
+        .iter()
+        .find(|d| !req_lib::namespace::is_valid_namespace(&d.id))
+    {
+        return Err(Error::Config(format!(
+            "{}: invalid downstream id '{}'; the lock file is refused",
+            path.display(),
+            bad.id
+        )));
+    }
     Ok(lock)
 }
 
@@ -151,6 +163,7 @@ pub struct LocalNode<'a> {
 /// Check that `bundle` is a valid bundle of downstream `id` tracing to
 /// `local`; errors describe a broken chain.
 // REQ: LLR-0046
+// REQ: LLR-0049
 pub fn check_chain(id: &str, bundle: &TraceBundle, local: &LocalNode) -> Result<()> {
     let broken = |msg: String| Err(Error::Config(format!("downstream '{id}': {msg}")));
     if bundle.project_id != id {
@@ -163,6 +176,27 @@ pub fn check_chain(id: &str, bundle: &TraceBundle, local: &LocalNode) -> Result<
         return broken(format!("bundle does not trace to '{}'", local.ns));
     }
     let kinds = kind_set(id, bundle)?;
+    // LLR-0049: every ID belongs to the bundle's namespace, once.
+    let mut seen = std::collections::BTreeSet::new();
+    for req in &bundle.requirements {
+        let (ns, local_part) = req_lib::namespace::split_namespace(&req.id);
+        if ns != Some(id) || !req_lib::namespace::is_safe_id(local_part) {
+            return broken(format!(
+                "requirement '{}' is not in the bundle's namespace '{id}'",
+                req.id
+            ));
+        }
+        if !seen.insert(req.id.as_str()) {
+            return broken(format!("requirement '{}' appears twice", req.id));
+        }
+        if let Some(bad) = req
+            .parents
+            .keys()
+            .find(|p| !req_lib::namespace::is_safe_reference(p))
+        {
+            return broken(format!("{} names an invalid parent '{bad}'", req.id));
+        }
+    }
     for req in &bundle.requirements {
         if kinds.parse_id(strip_ns(&req.id)).is_none() || kinds.from_prefix(&req.kind).is_none() {
             return broken(format!("{} has an unknown kind '{}'", req.id, req.kind));

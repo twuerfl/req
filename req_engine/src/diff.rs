@@ -258,8 +258,9 @@ pub fn file_decisions(base: &Path, git_ref: &str) -> Result<Vec<Decision>> {
     Ok(out)
 }
 
+/// The first 12 characters (never splits a character; LLR-0049).
 fn short(s: &str) -> &str {
-    &s[..s.len().min(12)]
+    s.char_indices().nth(12).map_or(s, |(i, _)| &s[..i])
 }
 
 /// Compare the requirements at a reference (`old`) with the working tree (`new`).

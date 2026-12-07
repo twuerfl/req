@@ -169,8 +169,12 @@ pub fn range(
 }
 
 /// The first 12 characters of a commit hash, for messages.
+// REQ: LLR-0049
 pub fn short(commit: &str) -> &str {
-    &commit[..commit.len().min(12)]
+    commit
+        .char_indices()
+        .nth(12)
+        .map_or(commit, |(i, _)| &commit[..i])
 }
 
 /// Readable findings of an evidence section, one line per finding.
