@@ -989,6 +989,15 @@ impl Cli {
             println!();
         }
 
+        // Tags on unknown IDs (LLR-0050).
+        if !gaps.code_refs_undefined.is_empty() {
+            println!("Code tags on undefined requirements:");
+            for id in &gaps.code_refs_undefined {
+                println!("  - {}", id);
+            }
+            println!();
+        }
+
         if !gaps.undefined_ids.is_empty() {
             println!("Undefined requirement IDs:");
             for id in &gaps.undefined_ids {
@@ -1129,6 +1138,7 @@ impl Cli {
     }
 
     // REQ: LLR-0042
+    // REQ: LLR-0050
     fn cmd_check(
         &self,
         base: &std::path::Path,
@@ -1139,6 +1149,8 @@ impl Cli {
             anyhow::bail!("--fail-on approval-with-code requires --diff <GIT_REF>");
         }
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        // Check the repository, not a possibly stale cache (LLR-0050).
+        engine.scan(None, false)?;
         let issues = engine.validate()?;
         let diff = diff_ref.map(|r| engine.diff_against(r)).transpose()?;
 

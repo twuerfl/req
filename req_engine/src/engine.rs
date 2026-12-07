@@ -666,11 +666,27 @@ impl ReqEngine {
     /// Scan source directories for requirement tags.
     ///
     /// Returns a `ScanResult` with counts — no I/O to the terminal.
+    ///
+    /// Every scan rebuilds code references and links from the current sources
+    /// in one transaction (LLR-0050); `clear` is kept for compatibility.
+    // REQ: LLR-0050
     pub fn scan(&self, source_override: Option<&Path>, clear: bool) -> Result<ScanResult> {
-        if clear {
-            self.cache.clear_code_refs()?;
+        let _ = clear;
+        self.cache.begin()?;
+        match self.scan_in_transaction(source_override) {
+            Ok(result) => {
+                self.cache.commit()?;
+                Ok(result)
+            }
+            Err(e) => {
+                let _ = self.cache.rollback();
+                Err(e)
+            }
         }
+    }
 
+    fn scan_in_transaction(&self, source_override: Option<&Path>) -> Result<ScanResult> {
+        self.cache.clear_code_refs()?;
         self.load_requirements_from_disk()?;
 
         let source_dirs: Vec<PathBuf> = if let Some(s) = source_override {
@@ -706,6 +722,7 @@ impl ReqEngine {
                 for r in &refs {
                     if !self.cache.requirement_exists(&r.req_id)? {
                         undefined_refs.push(r.req_id.clone());
+                        self.cache.insert_undefined_ref(&r.req_id, &file, r.line)?;
                     }
                 }
 
@@ -1161,9 +1178,17 @@ impl ReqEngine {
     }
 
     /// Find all traceability gaps (structural only — no import staleness).
+    // REQ: LLR-0050
     pub fn gaps(&self) -> Result<TraceGaps> {
         let graph = self.graph()?;
         let mut gaps = graph.find_gaps();
+        // Tags on unknown IDs are kept by the scan (LLR-0050).
+        for (id, _, _) in self.cache.get_undefined_refs()? {
+            if !gaps.code_refs_undefined.contains(&id) {
+                gaps.code_refs_undefined.push(id);
+            }
+        }
+        gaps.code_refs_undefined.sort();
         // REQ: LLR-0046
         let collected = self.collected()?;
         if let (Some(ns), false) = (self.namespace(), collected.is_empty()) {
@@ -1219,6 +1244,7 @@ impl ReqEngine {
 
     /// Validate all traceability links, returning issues (including import staleness).
     // REQ: LLR-0037
+    // REQ: LLR-0050
     pub fn validate(&self) -> Result<Vec<ValidationIssue>> {
         let full_gaps = self.gaps_full()?;
         let graph = self.graph()?;
@@ -1234,6 +1260,29 @@ impl ReqEngine {
                 severity,
                 message,
                 requirement_id: None,
+            });
+        }
+        // Duplicate IDs in the requirement files (LLR-0050).
+        let mut files_by_id: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut local = self.read_local_requirements();
+        self.canonicalize(&mut local);
+        for req in local {
+            let file = req
+                .source_file
+                .as_deref()
+                .map(|f| normalize_path(f, &self.base).to_string_lossy().into_owned())
+                .unwrap_or_default();
+            files_by_id.entry(req.id).or_default().push(file);
+        }
+        for (id, mut files) in files_by_id.into_iter().filter(|(_, f)| f.len() > 1) {
+            files.sort();
+            issues.push(ValidationIssue {
+                severity: crate::trace::Severity::Error,
+                message: format!(
+                    "'{id}' is defined in more than one file: {}",
+                    files.join(", ")
+                ),
+                requirement_id: Some(id),
             });
         }
         // REQ: LLR-0047

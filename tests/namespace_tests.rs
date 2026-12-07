@@ -205,7 +205,8 @@ fn unknown_namespaces_are_reported_once() {
     let gaps = engine.gaps().unwrap();
     assert_eq!(gaps.unknown_namespace, vec!["SYS:HLR-0001", "SYS:REQ-0004"]);
     assert!(gaps.llr_missing_parent.is_empty(), "{gaps:?}");
-    assert!(gaps.code_refs_undefined.is_empty(), "{gaps:?}");
+    // ... and stays visible in gaps and check (LLR-0050).
+    assert_eq!(gaps.code_refs_undefined, vec!["SYS:LLR-0003"], "{gaps:?}");
     assert!(gaps.undefined_ids.is_empty(), "{gaps:?}");
 
     let msgs = messages(&engine);
@@ -220,12 +221,16 @@ fn unknown_namespaces_are_reported_once() {
             .any(|(_, m)| m == "'SYS:HLR-0001' is in unknown namespace 'SYS'"),
         "{msgs:?}"
     );
+    // Foreign parents and VERIFIES tags are not reported twice; only the
+    // foreign REQ tag is an undefined reference (LLR-0050).
     assert!(
         !msgs.iter().any(|(_, m)| m.contains("non-existent parent")
-            || m.contains("undefined")
+            || (m.contains("undefined") && !m.contains("'SYS:LLR-0003'"))
             || m.contains("does not exist")),
         "{msgs:?}"
     );
+    assert!(msgs.iter().any(|(s, m)| *s == Severity::Error
+        && m == "Code references undefined requirement 'SYS:LLR-0003'"));
     let (ok, out) = run(base, &["check"]);
     assert!(!ok, "{out}");
     let (_, out) = run(base, &["gaps"]);
