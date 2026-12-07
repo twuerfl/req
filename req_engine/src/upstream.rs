@@ -299,6 +299,12 @@ fn select_files(req_dir: &Path, kinds: &KindSet, id: &str) -> Result<BTreeMap<St
         if !entry.file_type().is_file() || hidden || path.extension().is_none_or(|e| e != "md") {
             continue;
         }
+        // Only paths the lock accepts (no hidden directories such as
+        // `.archive/`, no device names); otherwise the pulled project could
+        // not be checked any more (follow-up review B5).
+        if !is_safe_relative_path(&rel_path(req_dir, path)) {
+            continue;
+        }
         let bytes = fs::read(path)?;
         let req = adapter
             .parse_content(&String::from_utf8_lossy(&bytes), None)
@@ -344,7 +350,10 @@ fn git_state(source: &Path, req_dir_rel: &str) -> Result<(Option<String>, bool)>
             "status",
             "--porcelain",
             "--untracked-files=all",
-            "--ignored=matching",
+            // `traditional` with `--untracked-files=all` lists the files in
+            // an ignored directory one by one; `matching` would show only the
+            // directory (follow-up review, finding 18).
+            "--ignored=traditional",
             "--",
             req_dir_rel,
             ".req/config.toml",
@@ -359,9 +368,9 @@ fn git_state(source: &Path, req_dir_rel: &str) -> Result<(Option<String>, bool)>
                 None => true,
                 Some(path) => {
                     let path = path.trim_matches('"');
-                    let name = path.rsplit('/').next().unwrap_or(path);
+                    // Only files `select_files` would pull: no hidden part.
                     path.ends_with(".md")
-                        && !name.starts_with('.')
+                        && !path.split('/').any(|c| c.starts_with('.'))
                         && !path.contains(&format!("/{EXTERNAL_DIR}/"))
                 }
             });

@@ -124,6 +124,11 @@ pub fn parse_llvm_cov_report(
                 Some(l) => l as usize,
                 None => continue,
             };
+            // A region from the report is untrusted input: an inverted or
+            // absurdly long range is skipped (follow-up review B9).
+            if end_line < start_line || end_line - start_line > MAX_REGION_LINES {
+                continue;
+            }
             let exec_count = arr.get(4).and_then(|v| v.as_u64()).unwrap_or(0);
             let file_id = arr.get(5).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
@@ -183,12 +188,10 @@ pub fn parse_llvm_cov_report(
                 false
             };
 
-            // Symbol fallback (Track B): when line-based scoring yields 0 hits
-            // (or there was no line data at all), check if the named function
-            // was called according to functions[].  LLVM mangled names embed
-            // source identifiers verbatim, so contains() is reliable for
-            // names ≥ 4 characters.
-            if lines_hit == 0
+            // Symbol fallback (Track B): only when there is no line data for
+            // the file; line data, where present, is authoritative (follow-up
+            // review B2).
+            if !has_line_data
                 && let Some(sym) = &cr.symbol
                 && sym.len() >= 4
                 && let Some(covered) = symbol_covered_by_functions(sym, &norm_file, &functions)
@@ -252,7 +255,7 @@ fn symbol_covered_by_functions(
         }
 
         let mangled = func.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if !mangled.contains(symbol) {
+        if !names_symbol(mangled, symbol) {
             continue;
         }
 
@@ -260,6 +263,23 @@ fn symbol_covered_by_functions(
         return Some(count > 0);
     }
     None
+}
+
+/// Longest region taken from a coverage report, in lines.
+const MAX_REGION_LINES: usize = 100_000;
+
+/// `true` if the (possibly mangled) function name `name` names exactly
+/// `symbol`: equal to it, or containing it as one length-prefixed identifier
+/// (`4load`, not the start of `8load_all` and not the tail of `14load…`), as
+/// in Itanium and v0 mangling (follow-up review B2).
+fn names_symbol(name: &str, symbol: &str) -> bool {
+    let symbol = symbol.rsplit("::").next().unwrap_or(symbol);
+    if name == symbol || name.rsplit("::").next() == Some(symbol) {
+        return true;
+    }
+    let needle = format!("{}{symbol}", symbol.len());
+    name.match_indices(&needle)
+        .any(|(at, _)| !name[..at].ends_with(|c: char| c.is_ascii_digit()))
 }
 
 fn normalise_path(raw: &str) -> String {

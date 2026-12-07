@@ -230,7 +230,7 @@ fn unknown_namespaces_are_reported_once() {
         "{msgs:?}"
     );
     assert!(msgs.iter().any(|(s, m)| *s == Severity::Error
-        && m == "Code references undefined requirement 'SYS:LLR-0003'"));
+        && m.starts_with("Code references undefined requirement 'SYS:LLR-0003' at ")));
     let (ok, out) = run(base, &["check"]);
     assert!(!ok, "{out}");
     let (_, out) = run(base, &["gaps"]);

@@ -651,6 +651,29 @@ impl Cache {
         Ok(())
     }
 
+    /// Remove the code references, verify links, criterion links and
+    /// undefined tags found in files below `dir` only; used when a scan
+    /// covers one directory (`req scan --source`, follow-up review B6).
+    pub fn clear_code_refs_below(&self, dir: &Path) -> Result<()> {
+        let mut prefix = dir.to_string_lossy().into_owned();
+        if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+            prefix.push(std::path::MAIN_SEPARATOR);
+        }
+        let n = prefix.chars().count() as i64;
+        for (table, column) in [
+            ("code_refs", "file"),
+            ("links", "source"),
+            ("criterion_links", "file"),
+            ("undefined_refs", "file"),
+        ] {
+            self.conn.execute(
+                &format!("DELETE FROM {table} WHERE substr({column}, 1, ?2) = ?1"),
+                params![prefix, n],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Start a transaction that later reads see completely or not at all
     /// (LLR-0050).
     // REQ: LLR-0050
@@ -830,7 +853,6 @@ impl Cache {
 
     // ========== File Hashes ==========
 
-    // REQ: LLR-0033
     /// Get file hash
     pub fn get_file_hash(&self, path: &Path) -> Result<Option<String>> {
         let hash: Option<String> = self
@@ -896,7 +918,7 @@ impl Cache {
         let mut stmt = self.conn.prepare_cached(
             r#"
             SELECT id FROM requirements
-            WHERE type = ?1
+            WHERE type = ?1 AND status NOT IN ('deprecated', 'rejected')
             AND id NOT IN (SELECT DISTINCT target FROM links WHERE type = 'verifies')
             ORDER BY id
         "#,
@@ -917,7 +939,10 @@ impl Cache {
     // REQ: LLR-0038
     // REQ: LLR-0039
     pub fn calculate_coverage(&self) -> Result<Coverage> {
-        const COUNT_OF_KIND: &str = "SELECT COUNT(*) FROM requirements WHERE type = ?1";
+        // Deprecated and rejected requirements need no refinement, code or
+        // tests: they are not counted (LLR-0050).
+        const COUNT_OF_KIND: &str = "SELECT COUNT(*) FROM requirements \
+             WHERE type = ?1 AND status NOT IN ('deprecated', 'rejected')";
         use KindParam::{IdPattern, Slug};
 
         // "hlr_*" counts every kind expected to be refined, "llr_*" every
@@ -934,7 +959,7 @@ impl Cache {
             r#"
             SELECT COUNT(DISTINCT r.id) FROM requirements r
             JOIN requirement_parents child ON child.parent = r.id
-            WHERE r.type = ?1
+            WHERE r.type = ?1 AND r.status NOT IN ('deprecated', 'rejected')
         "#,
         )?;
 
@@ -942,8 +967,9 @@ impl Cache {
             implemented,
             IdPattern,
             r#"
-            SELECT COUNT(DISTINCT req_id) FROM code_refs
-            WHERE req_id LIKE ?1
+            SELECT COUNT(DISTINCT c.req_id) FROM code_refs c
+            JOIN requirements r ON r.id = c.req_id
+            WHERE c.req_id LIKE ?1 AND r.status NOT IN ('deprecated', 'rejected')
         "#,
         )?;
 
@@ -952,8 +978,10 @@ impl Cache {
                 implemented,
                 IdPattern,
                 r#"
-            SELECT COUNT(DISTINCT target) FROM links
-            WHERE type = 'verifies' AND target LIKE ?1
+            SELECT COUNT(DISTINCT l.target) FROM links l
+            JOIN requirements r ON r.id = l.target
+            WHERE l.type = 'verifies' AND l.target LIKE ?1
+            AND r.status NOT IN ('deprecated', 'rejected')
         "#,
             )
             .unwrap_or(0);

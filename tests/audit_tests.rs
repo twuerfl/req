@@ -643,3 +643,92 @@ fn audit_independence_engine_method_returns_ok() {
     let result = engine.audit_independence(None);
     assert!(result.is_ok());
 }
+
+/// TST-0015 TC-007: line data wins over the symbol fallback, and a symbol matches a
+/// whole identifier only: an uncalled `load` is not covered because a
+/// `load_all` was called (follow-up review B2).
+// VERIFIES: LLR-0028
+#[test]
+fn coverage_symbol_fallback_is_exact_and_secondary() {
+    let functions = r#""functions":[
+        {"name":"_ZN3lib8load_all17h0E","filenames":["src/foo.rs"],"count":5,"regions":[]},
+        {"name":"_ZN3lib4load17h1E","filenames":["src/foo.rs"],"count":0,"regions":[]}
+    ]"#;
+    let mut refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 3);
+    refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("load".to_string());
+
+    let no_lines = write_json(&format!(r#"{{"data":[{{"files":[],{functions}}}]}}"#));
+    let scores = coverage_map::parse_llvm_cov_report(no_lines.path(), &refs).unwrap();
+    assert!(
+        scores.iter().all(|s| s.lines_hit == 0),
+        "uncalled load reported covered: {scores:?}"
+    );
+
+    // Line data says "not executed"; a called function of the same name does
+    // not override it.
+    let mut refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 3);
+    refs.get_mut("LLR-0001").unwrap()[0].symbol = Some("load_all".to_string());
+    let lines = write_json(&format!(
+        r#"{{"data":[{{"files":[{{"filename":"src/foo.rs","segments":[[1,0,0,true,true]]}}],{functions}}}]}}"#
+    ));
+    let scores = coverage_map::parse_llvm_cov_report(lines.path(), &refs).unwrap();
+    let score = scores.iter().find(|s| s.req_id == "LLR-0001").unwrap();
+    assert_eq!(score.lines_hit, 0, "{score:?}");
+}
+
+/// TST-0015 TC-008: an absurd region from the report is skipped, not expanded line by
+/// line (follow-up review B9).
+// VERIFIES: LLR-0028
+#[test]
+fn coverage_unbounded_region_is_skipped() {
+    let json = format!(
+        r#"{{"data":[{{"files":[],"functions":[{{"name":"f","filenames":["src/foo.rs"],"count":1,
+        "regions":[[1,0,{},0,1,0,0,0]]}}]}}]}}"#,
+        u64::MAX
+    );
+    let f = write_json(&json);
+    let refs = make_refs_map("LLR-0001", "src/foo.rs", 1, 3);
+    let started = std::time::Instant::now();
+    let scores = coverage_map::parse_llvm_cov_report(f.path(), &refs).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(scores.iter().all(|s| s.lines_hit == 0), "{scores:?}");
+}
+
+/// TST-0013 TC-008: triviality reads a source file that is not UTF-8 (follow-up
+/// review B8).
+// VERIFIES: LLR-0026
+#[test]
+fn triviality_reads_non_utf8_sources() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("latin.rs");
+    std::fs::write(
+        &path,
+        b"// caf\xe9\nfn f() {\n    let x = compute();\n    x + 1\n}\n",
+    )
+    .unwrap();
+    let r = triviality::analyse_code_ref(&path, 2, Some(5), "LLR-0001");
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// TST-0018 TC-006: without the `git` feature, `audit independence --strict` fails
+/// instead of passing a skipped check (follow-up review B13).
+// VERIFIES: LLR-0031
+#[cfg(not(feature = "git"))]
+#[test]
+fn independence_strict_fails_when_skipped() {
+    let (_engine, dir) = make_engine();
+    let exe = if cfg!(windows) { "req.exe" } else { "req" };
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/debug")
+        .join(exe);
+    let out = std::process::Command::new(bin)
+        .args(["--strict", "audit", "independence", "--base"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

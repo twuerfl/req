@@ -17,7 +17,7 @@ use req_lib::{
     LinkType, MutationReport, Requirement, RequirementStatus, RequirementType, SourceSpan,
     TrivialityReport,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Central engine for all req operations.
@@ -647,7 +647,7 @@ impl ReqEngine {
     /// disk, sorted by ID.
     // REQ: LLR-0013
     pub fn check_provenance(&self) -> Result<Vec<crate::provenance::ProvenanceViolation>> {
-        let mut reqs = self.read_local_requirements();
+        let (mut reqs, unreadable) = self.read_local_requirements_checked();
         self.canonicalize(&mut reqs);
         let files = reqs.into_iter().map(|r| {
             let path = r
@@ -656,7 +656,19 @@ impl ReqEngine {
                 .unwrap_or_else(|| self.requirement_path(&r));
             (r.id, path)
         });
-        crate::provenance::check_files(&self.base, files)
+        let mut violations = crate::provenance::check_files(&self.base, files)?;
+        // A file that cannot be parsed is no evidence either (follow-up
+        // review, finding 8).
+        for (path, e) in unreadable {
+            violations.push(crate::provenance::ProvenanceViolation {
+                req_id: String::new(),
+                file: normalize_path(&path, &self.base)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                reason: format!("file cannot be parsed: {e}"),
+            });
+        }
+        Ok(violations)
     }
 
     /// Remove for an AI assistant (LLR-0048): only `draft` requirements;
@@ -758,7 +770,17 @@ impl ReqEngine {
     }
 
     fn scan_in_transaction(&self, source_override: Option<&Path>) -> Result<ScanResult> {
-        self.cache.clear_code_refs()?;
+        // A scan of one directory replaces only what was found below it;
+        // otherwise everything is rebuilt (LLR-0050, follow-up review B6).
+        // Absolute, so the stored paths match those of a configured scan.
+        let source_override = source_override.map(|d| {
+            crate::bundle::lexical(&std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf()))
+        });
+        let source_override = source_override.as_deref();
+        match source_override {
+            Some(dir) => self.cache.clear_code_refs_below(dir)?,
+            None => self.cache.clear_code_refs()?,
+        }
         self.load_requirements_from_disk()?;
 
         let source_dirs: Vec<PathBuf> = if let Some(s) = source_override {
@@ -770,6 +792,23 @@ impl ReqEngine {
                 .map(|d| self.base.join(d))
                 .collect()
         };
+
+        // Pulled upstream and collected downstream requirements are known
+        // too: a tag on them is not undefined (follow-up review, B4). A
+        // broken lock is reported by `check`, not here.
+        let mut foreign: HashSet<String> = self
+            .external_requirements()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        if let (Some(ns), Ok(collected)) = (self.namespace(), self.collected()) {
+            foreign.extend(
+                crate::downstream::to_requirements(&collected, ns)
+                    .into_iter()
+                    .map(|r| r.id),
+            );
+        }
 
         let scanner = CodeScanner::with_kinds(self.kinds());
         let mut total_refs = 0usize;
@@ -791,10 +830,17 @@ impl ReqEngine {
 
                 let refs = CodeScanner::tags_to_code_refs(&file, &tags);
 
-                for r in &refs {
-                    if !self.cache.requirement_exists(&r.req_id)? {
-                        undefined_refs.push(r.req_id.clone());
-                        self.cache.insert_undefined_ref(&r.req_id, &file, r.line)?;
+                // Recorded at the line of the tag itself (LLR-0050, B11).
+                for tag in tags
+                    .iter()
+                    .filter(|t| t.tag_type == crate::scanner::TagType::Req)
+                {
+                    if !foreign.contains(&tag.req_id)
+                        && !self.cache.requirement_exists(&tag.req_id)?
+                    {
+                        undefined_refs.push(tag.req_id.clone());
+                        self.cache
+                            .insert_undefined_ref(&tag.req_id, &file, tag.line)?;
                     }
                 }
 
@@ -1249,6 +1295,25 @@ impl ReqEngine {
         self.cache.calculate_coverage()
     }
 
+    /// Where each tag on an unknown ID was found, as `file:line` relative to
+    /// the project (LLR-0050).
+    // REQ: LLR-0050
+    pub fn undefined_ref_places(&self) -> Result<HashMap<String, Vec<String>>> {
+        let mut places: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, file, line) in self.cache.get_undefined_refs()? {
+            let file = normalize_path(&file, &self.base);
+            places
+                .entry(id)
+                .or_default()
+                .push(format!("{}:{line}", file.display()));
+        }
+        for list in places.values_mut() {
+            list.sort();
+            list.dedup();
+        }
+        Ok(places)
+    }
+
     /// Find all traceability gaps (structural only — no import staleness).
     // REQ: LLR-0050
     pub fn gaps(&self) -> Result<TraceGaps> {
@@ -1322,6 +1387,18 @@ impl ReqEngine {
         let graph = self.graph()?;
         // Re-use graph.validate() but inject the import flags from the full gaps
         let mut issues = graph.validate_with_gaps(full_gaps);
+        // Tags on unknown IDs name their places (LLR-0050, follow-up B11).
+        let places = self.undefined_ref_places()?;
+        for issue in &mut issues {
+            if let Some(id) = &issue.requirement_id
+                && issue
+                    .message
+                    .starts_with("Code references undefined requirement")
+                && let Some(at) = places.get(id)
+            {
+                issue.message = format!("{} at {}", issue.message, at.join(", "));
+            }
+        }
         // REQ: LLR-0044
         for (severity, message) in crate::upstream::verify(
             &self.base,
@@ -1902,6 +1979,20 @@ impl ReqEngine {
     }
 
     /// Store imported requirements and record their source (LLR-0037).
+    /// Store requirements read from `input` by an adapter outside the engine
+    /// (ReqIF): like `import`, including the recorded source for staleness
+    /// (follow-up review B14).
+    // REQ: LLR-0037
+    pub fn import_read(
+        &self,
+        mut requirements: Vec<Requirement>,
+        input: &Path,
+        provenance: Option<&str>,
+    ) -> Result<Vec<Requirement>> {
+        self.canonicalize(&mut requirements);
+        self.store_import(requirements, input, provenance)
+    }
+
     fn store_import(
         &self,
         requirements: Vec<Requirement>,
@@ -2090,14 +2181,35 @@ impl ReqEngine {
                     continue;
                 }
             };
+            // Lists and mappings in unknown fields would become text: such a
+            // file is reported, not rewritten (follow-up review, finding 8).
+            match adapter.nested_unknown_fields(&original) {
+                Ok(nested) if nested.is_empty() => {}
+                Ok(nested) => {
+                    errors.push(format!(
+                        "{}: not rewritten: field(s) {} hold a list or mapping",
+                        path.display(),
+                        nested.join(", ")
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    errors.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            }
             let rewritten = match adapter.format_to_string(req) {
-                // Keep the file's line endings (CRLF checkouts).
-                Ok(s) if original.contains("\r\n") => s.replace('\n', "\r\n"),
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(format!("{}: {e}", path.display()));
                     continue;
                 }
+            };
+            // Keep the file's line endings (CRLF checkouts).
+            let rewritten = if original.contains("\r\n") {
+                rewritten.replace('\n', "\r\n")
+            } else {
+                rewritten
             };
 
             if original != rewritten {

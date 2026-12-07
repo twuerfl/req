@@ -447,3 +447,41 @@ fn reqif_uppercase_extension_and_unique_identifiers() {
     let unique: std::collections::HashSet<&&str> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len(), "duplicate IDENTIFIER in {ids:?}");
 }
+
+/// TC-0055-10 — a ReqIF object without an ID is an error, not `REQ-<n>`;
+/// a ReqIF import records its source, so a later change is stale
+/// (follow-up review B14).
+// VERIFIES: LLR-0051
+#[cfg(feature = "reqif")]
+#[test]
+fn reqif_import_needs_ids_and_tracks_its_source() {
+    use req_engine::ReqEngine;
+    use req_lib::Requirement;
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().unwrap();
+    let base = dir.path();
+    ReqEngine::init(base, Some("p")).unwrap();
+    let file = base.join("spec.reqif");
+    let mut hlr = Requirement::new("HLR-0001".into(), RequirementType::Hlr, "Top".into());
+    hlr.status = RequirementStatus::Draft;
+    ReqIfAdapter::new().write(&[hlr], &file).unwrap();
+
+    let no_id = ReqIfAdapter::with_mapping(ReqIfMapping {
+        id_attribute: "NO-SUCH-ATTRIBUTE".into(),
+        ..ReqIfMapping::default()
+    });
+    let err = no_id.read(&file).unwrap_err().to_string();
+    assert!(err.contains("has no 'NO-SUCH-ATTRIBUTE' value"), "{err}");
+
+    let engine = ReqEngine::open(base).unwrap();
+    engine
+        .import_read(ReqIfAdapter::new().read(&file).unwrap(), &file, None)
+        .unwrap();
+    assert!(engine.gaps_full().unwrap().import_stale.is_empty());
+    let mut changed = Requirement::new("HLR-0001".into(), RequirementType::Hlr, "Top v2".into());
+    changed.status = RequirementStatus::Draft;
+    ReqIfAdapter::new().write(&[changed], &file).unwrap();
+    engine.scan(None, false).unwrap();
+    assert_eq!(engine.gaps_full().unwrap().import_stale, ["HLR-0001"]);
+}

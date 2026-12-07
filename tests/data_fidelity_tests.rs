@@ -233,3 +233,166 @@ fn ignored_upstream_files_are_dirty() {
     let r = engine(&comp).pull(None, true).unwrap();
     assert!(r[0].dirty);
 }
+
+fn req_bin() -> PathBuf {
+    let exe = if cfg!(windows) { "req.exe" } else { "req" };
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("debug")
+        .join(exe)
+}
+
+/// An upstream project `SYS` with one tracked approved HLR, committed.
+fn upstream(tmp: &TempDir) -> PathBuf {
+    let sys = tmp.path().join("sys");
+    fs::create_dir_all(&sys).unwrap();
+    git(&sys, &["init", "-q"]);
+    fs::write(sys.join(".gitignore"), ".req/cache.db*\n").unwrap();
+    ReqEngine::init(&sys, Some("sys")).unwrap();
+    let path = Config::config_path(&sys);
+    let mut config = Config::load(&path).unwrap();
+    config.project_id = Some("SYS".into());
+    config.save(&path).unwrap();
+    engine(&sys)
+        .create_requirement(
+            RequirementType::Hlr,
+            "Tracked",
+            None,
+            RequirementStatus::Approved,
+        )
+        .unwrap();
+    git(&sys, &["add", "-A"]);
+    git(&sys, &["commit", "-q", "-m", "init"]);
+    sys
+}
+
+/// A project `COMP` with `sys` as its upstream.
+fn downstream_of(sys: &Path) -> (TempDir, PathBuf) {
+    let (t, comp) = project();
+    let cfg = Config::config_path(&comp);
+    let mut config = Config::load(&cfg).unwrap();
+    config.project_id = Some("COMP".into());
+    config.upstream = vec![UpstreamSpec {
+        id: "SYS".into(),
+        source: sys.to_string_lossy().into_owned(),
+    }];
+    config.save(&cfg).unwrap();
+    (t, comp)
+}
+
+/// TC-0055-07 — a file in an ignored upstream directory counts as
+/// uncommitted (follow-up review, finding 18).
+// VERIFIES: LLR-0051
+#[test]
+fn ignored_upstream_directories_are_dirty() {
+    let tmp = TempDir::new().unwrap();
+    let sys = upstream(&tmp);
+    let ign = sys.join("requirements/hlr/ign");
+    fs::create_dir_all(&ign).unwrap();
+    fs::copy(
+        sys.join("requirements/hlr/HLR-0001.md"),
+        ign.join("HLR-0009.md"),
+    )
+    .unwrap();
+    let text = fs::read_to_string(ign.join("HLR-0009.md")).unwrap();
+    fs::write(
+        ign.join("HLR-0009.md"),
+        text.replace("HLR-0001", "HLR-0009"),
+    )
+    .unwrap();
+    fs::write(sys.join(".git/info/exclude"), "requirements/hlr/ign/\n").unwrap();
+    let (_t, comp) = downstream_of(&sys);
+    match engine(&comp).pull(None, false) {
+        Err(Error::Git(msg)) => assert!(msg.contains("uncommitted"), "{msg}"),
+        other => panic!("expected a dirty refusal, got {other:?}"),
+    }
+}
+
+/// TC-0055-08 — hidden upstream directories are not pulled, so the pulled
+/// project stays checkable (follow-up review B5); a REQ tag on a pulled ID
+/// is not undefined (B4).
+// VERIFIES: LLR-0051
+// VERIFIES: LLR-0050
+#[test]
+fn pulled_upstreams_stay_checkable() {
+    let tmp = TempDir::new().unwrap();
+    let sys = upstream(&tmp);
+    let archive = sys.join("requirements/.archive");
+    fs::create_dir_all(&archive).unwrap();
+    let text = fs::read_to_string(sys.join("requirements/hlr/HLR-0001.md")).unwrap();
+    fs::write(
+        archive.join("HLR-0002.md"),
+        text.replace("HLR-0001", "HLR-0002"),
+    )
+    .unwrap();
+    git(&sys, &["add", "-A"]);
+    git(&sys, &["commit", "-q", "-m", "archive"]);
+
+    let (_t, comp) = downstream_of(&sys);
+    engine(&comp).pull(None, false).unwrap();
+    let lock = fs::read_to_string(comp.join(".req/upstream.lock")).unwrap();
+    assert!(!lock.contains(".archive"), "{lock}");
+
+    fs::create_dir_all(comp.join("src")).unwrap();
+    fs::write(
+        comp.join("src/a.rs"),
+        "// REQ\u{3a} SYS:HLR-0001\nfn a() {}\n",
+    )
+    .unwrap();
+    let e = engine(&comp);
+    e.scan(None, false).unwrap();
+    assert!(e.gaps().unwrap().code_refs_undefined.is_empty());
+    let issues = e.validate().unwrap();
+    assert!(
+        !issues.iter().any(|i| i.message.contains("undefined")),
+        "{issues:?}"
+    );
+    engine(&comp).pull(None, false).unwrap();
+}
+
+/// TC-0055-09 — migrate does not rewrite a file whose unknown fields hold a
+/// list or mapping, and fails when files were not migrated; check-provenance
+/// lists unparseable files (follow-up review, finding 8).
+// VERIFIES: LLR-0051
+#[test]
+fn migrate_reports_what_it_cannot_keep() {
+    let (_t, base) = project();
+    engine(&base)
+        .create_requirement(
+            RequirementType::Hlr,
+            "Top",
+            None,
+            RequirementStatus::Approved,
+        )
+        .unwrap();
+    let file = base.join("requirements/hlr/HLR-0001.md");
+    let nested = fs::read_to_string(&file).unwrap().replacen(
+        "---\n",
+        "---\nowners:\n  - alice\n  - bob\n",
+        1,
+    );
+    fs::write(&file, &nested).unwrap();
+    fs::write(
+        base.join("requirements/hlr/HLR-0002.md"),
+        "no frontmatter\n",
+    )
+    .unwrap();
+
+    let out = Command::new(req_bin())
+        .args(["migrate", "--base"])
+        .arg(&base)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("owners"), "{text}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), nested);
+
+    let violations = engine(&base).check_provenance().unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.file.ends_with("HLR-0002.md") && v.reason.contains("cannot be parsed")),
+        "{violations:?}"
+    );
+}
