@@ -534,3 +534,35 @@ fn cli_and_mcp_publish() {
     assert!(text.contains("BMS"), "{text}");
     assert!(dir.join("out/b.json").is_file());
 }
+
+/// TC-0048-02 — the README documents the bundle format of this version: the
+/// version number and every field, including those of upstream entries and
+/// requirements.
+// VERIFIES: LLR-0045
+#[test]
+fn bundle_format_is_documented() {
+    let tmp = TempDir::new().unwrap();
+    let (_sys, comp) = with_upstream(&tmp);
+    let r = publish_ok(&comp);
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&r.path).unwrap()).unwrap();
+    let readme =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+    assert!(
+        readme.contains(&format!(
+            "### Bundle format (`bundle_version` {})",
+            req_lib::BUNDLE_VERSION
+        )),
+        "README documents another bundle_version"
+    );
+    let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+    keys.extend(value["upstream"][0].as_object().unwrap().keys().cloned());
+    for req in value["requirements"].as_array().unwrap() {
+        keys.extend(req.as_object().unwrap().keys().cloned());
+    }
+    keys.push("approvals".into()); // optional, absent here
+    for key in keys {
+        let documented =
+            readme.contains(&format!("`{key}`")) || readme.contains(&format!("`{key}[]`"));
+        assert!(documented, "README does not document bundle field `{key}`");
+    }
+}

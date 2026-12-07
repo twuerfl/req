@@ -424,3 +424,57 @@ fn test_check_all_provenance_detects_manual_edit() {
         "manually-created requirement should be a provenance violation"
     );
 }
+
+/// TC-005: `--interactive` asks per suggestion; `y` imports, `n` skips and
+/// `q` stops (the rest is not imported).
+// VERIFIES: TST-0007 TC-005
+#[test]
+fn test_import_ai_interactive() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let exe = if cfg!(windows) { "req.exe" } else { "req" };
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/debug")
+        .join(exe);
+    let (_d, base) = project();
+    let file = base.join("suggestions.json");
+    let batch = suggestions(vec![
+        suggestion("hlr", "Accepted", None, None),
+        suggestion("hlr", "Skipped", None, None),
+        suggestion("hlr", "Quit here", None, None),
+        suggestion("hlr", "Never asked", None, None),
+    ]);
+    fs::write(&file, serde_json::to_string(&batch).unwrap()).unwrap();
+
+    let mut child = Command::new(bin)
+        .args(["import-ai", "--interactive"])
+        .arg(&file)
+        .arg("--base")
+        .arg(&base)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"yes\nn\nq\ny\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout.matches("Import? [y/n/q(uit)]").count(),
+        3,
+        "{stdout}"
+    );
+
+    let names: Vec<String> = titles(&base, "hlr").into_iter().map(|(_, t)| t).collect();
+    assert_eq!(names, ["\"Accepted\""]);
+}

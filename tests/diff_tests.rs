@@ -429,3 +429,69 @@ fn cli_fail_on_rules() {
     let text = format!("{:?}", result.content);
     assert!(text.contains("src/lib.rs"), "{text}");
 }
+
+/// TC-0045-08 — Git access is read-only and local: one helper, a fixed list
+/// of read-only subcommands, nothing that writes or contacts a remote.
+// VERIFIES: LLR-0042
+#[test]
+fn git_access_is_read_only_and_local() {
+    use req_engine::diff::READ_ONLY_GIT_COMMANDS;
+    assert_eq!(
+        READ_ONLY_GIT_COMMANDS,
+        [
+            "diff",
+            "log",
+            "ls-files",
+            "ls-tree",
+            "merge-base",
+            "rev-parse",
+            "show",
+            "status"
+        ]
+    );
+    for forbidden in [
+        "fetch",
+        "pull",
+        "push",
+        "clone",
+        "remote",
+        "ls-remote",
+        "submodule",
+        "commit",
+        "add",
+        "checkout",
+        "reset",
+        "merge",
+        "rebase",
+        "tag",
+        "config",
+        "gc",
+        "update-ref",
+    ] {
+        assert!(!READ_ONLY_GIT_COMMANDS.contains(&forbidden), "{forbidden}");
+    }
+    // Only the helper in diff.rs starts git (git2 is used read-only for blame).
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("req_engine/src");
+    let mut spawners = Vec::new();
+    for entry in walk(&src) {
+        let text = std::fs::read_to_string(&entry).unwrap();
+        if text.contains(concat!("Command::new(", "\"git\")")) {
+            spawners.push(entry.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert_eq!(spawners, ["diff.rs"]);
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}

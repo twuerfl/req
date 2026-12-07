@@ -323,9 +323,31 @@ bundle = "../cell-sw/.req/bundle/CELL.json"
 The same repository state always produces the same bytes (no timestamps,
 sorted content, `/` paths, normalised line endings). `commit` is the latest
 commit on the current branch (`--first-parent`) that changed anything other
-than the bundle file, so the bundle can be committed and stays current. `req publish` refuses uncommitted changes unless
-`--allow-dirty` is given, and refuses an upstream baseline that does not match
-`.req/upstream.lock`. A bundle is referenced by the BLAKE3 hash of its file.
+than the bundle file, so the bundle can be committed and stays current.
+`req publish` refuses uncommitted changes unless `--allow-dirty` is given, and
+refuses an upstream baseline that does not match `.req/upstream.lock`. A
+bundle is referenced by the BLAKE3 hash of its file.
+
+### Bundle format (`bundle_version` 4)
+
+A bundle is one JSON object; fields appear in this order. Readers reject any
+other `bundle_version` and unknown fields; a new version is introduced for
+every format change (LLR-0014).
+
+| Field | Content |
+| --- | --- |
+| `bundle_version` | format version, currently `4` |
+| `project_id` | namespace of the publishing node |
+| `tool_version` | version of `req` that wrote the bundle |
+| `kinds` | the node's `[[kinds]]` (empty: built-in HLR/LLR/TST) |
+| `commit` | latest first-parent commit that changed anything but the bundle; `null` outside Git |
+| `dirty` | `true` if published with `--allow-dirty` from uncommitted changes |
+| `upstream[]` | per pulled upstream: `id`, `commit`, `dirty`, `baseline` (hash over file hashes), `content` (hash over the content hashes) |
+| `downstream[]` | per collected downstream: `id`, `bundle` (BLAKE3 of its file), `commit` |
+| `evidence[]` | per `--evidence` file: `path`, `hash` |
+| `requirements[]` | per local requirement: `id` (qualified), `kind`, `status`, `title`, `text`, `hash` (content hash), `parents` (parent → recorded hash or `null`), `code_refs[]` (`file`, `line`, `line_end`, `symbol`), `verified_in[]`, `deep` (`covered`, `missing[]` with `path` and `reason`: `not_refined`, `not_implemented`, `not_verified`) |
+| `coverage` | the figures of `req coverage` |
+| `approvals` | optional: `host`, `repository`, `from`, `to`, `changes[]` (`commit`, `change`, `title`, `author`, `approvers`, `merged_by`, `merged_at`, `findings`: `no_review`, `not_approved`, `self_approved`) |
 
 ## Collecting Downstream Bundles
 
