@@ -73,6 +73,45 @@ pub fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// The real location of `path`: absolute, `.`/`..` resolved, and symbolic
+/// links resolved for every part that exists (the rest is appended), so a
+/// link inside the project that points elsewhere is followed (LLR-0049).
+pub fn resolve_real(path: &Path) -> PathBuf {
+    let full = lexical(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    let mut existing = full.clone();
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        match (
+            existing.file_name().map(|n| n.to_owned()),
+            existing.parent(),
+        ) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                existing = parent.to_path_buf();
+            }
+            _ => return full,
+        }
+    }
+    let mut real = existing.canonicalize().unwrap_or(existing);
+    for name in rest.into_iter().rev() {
+        real.push(name);
+    }
+    real
+}
+
+/// `true` if `path` lies inside `dir` once both are resolved with
+/// [`resolve_real`]; case-insensitive on Windows and macOS, whose file
+/// systems usually are (LLR-0049).
+pub fn is_within(path: &Path, dir: &Path) -> bool {
+    let (path, dir) = (resolve_real(path), resolve_real(dir));
+    if cfg!(any(windows, target_os = "macos")) {
+        let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        lower(&path).starts_with(lower(&dir))
+    } else {
+        path.starts_with(&dir)
+    }
+}
+
 /// `path` relative to `base` with `/` separators, or `None` if it lies
 /// outside `base`.
 pub fn relative_to(base: &Path, path: &Path) -> Option<String> {

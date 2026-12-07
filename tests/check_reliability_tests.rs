@@ -214,3 +214,31 @@ fn duplicate_ids_are_reported() {
         "{msgs:?}"
     );
 }
+
+/// TC-0054-06 — a failed commit leaves no open transaction (follow-up B1).
+// VERIFIES: LLR-0050
+#[test]
+fn failed_commit_is_rolled_back() {
+    let (_t, base) = project();
+    implement(&base);
+    let e = engine(&base); // no busy timeout: a locked commit fails at once
+    e.scan(None, false).unwrap();
+
+    // Another connection holds a read lock: the scan cannot commit.
+    let reader = rusqlite::Connection::open(base.join(".req/cache.db")).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM requirements", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        e.scan(None, false).is_err(),
+        "commit must fail while locked"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+
+    // No transaction is left open: the next scan and a fresh engine work.
+    e.scan(None, false).unwrap();
+    assert_eq!(e.coverage().unwrap().llr_implemented, 1);
+    assert!(engine(&base).scan(None, false).is_ok());
+}

@@ -327,19 +327,31 @@ fn output_and_mcp_paths_are_restricted() {
         .unwrap();
 
     let server = ReqServer::new(engine(&p));
-    let err = server
-        .req_publish(Parameters(PublishInput {
-            output: Some("../outside.json".into()),
-            evidence: Vec::new(),
-            allow_dirty: true,
-        }))
-        .unwrap_err();
-    assert!(
-        err.message.contains("outside the project"),
-        "{}",
-        err.message
-    );
+    // Via MCP only a bundle file name in .req/bundle/ is accepted (follow-up
+    // review: `.git/config` was writable).
+    let git_config = p.join(".git/config");
+    let before_git = fs::read(&git_config).unwrap();
+    for output in [
+        "../outside.json",
+        ".git/config",
+        "requirements/hlr/HLR-0001.md",
+        "a/b",
+    ] {
+        let err = server
+            .req_publish(Parameters(PublishInput {
+                output: Some(output.into()),
+                evidence: Vec::new(),
+                allow_dirty: true,
+            }))
+            .unwrap_err();
+        assert!(
+            err.message.contains("not a bundle file name"),
+            "{output}: {}",
+            err.message
+        );
+    }
     assert!(!tmp.path().join("outside.json").exists());
+    assert_eq!(fs::read(&git_config).unwrap(), before_git);
     let outside = tmp.path().join("report.json");
     fs::write(&outside, "{}").unwrap();
     let err = server
@@ -363,4 +375,118 @@ fn non_ascii_commit_strings_do_not_panic() {
     assert_eq!(short("aaaaaaaaaaaébbbb"), "aaaaaaaaaaaé");
     assert_eq!(short("äöü"), "äöü");
     assert_eq!(short("0123456789abcdef"), "0123456789ab");
+}
+
+/// TC-0053-07 — IDs differing only in letter case and Windows device names.
+// VERIFIES: LLR-0049
+#[test]
+fn letter_case_and_device_names_are_refused() {
+    let tmp = TempDir::new().unwrap();
+    let p = project(&tmp, "p", "P");
+    let before = fs::read(p.join("requirements/llr/LLR-0001.md")).unwrap();
+    let json = r#"[{"id":"llr-0001","type":"llr","title":"x","status":"draft","text":"","parent":"HLR-0001"}]"#;
+    match import_json(&p, json) {
+        Err(Error::DuplicateId(msg)) => assert!(msg.contains("letter case"), "{msg}"),
+        other => panic!("expected a case collision, got {other:?}"),
+    }
+    fs::write(p.join("mcp.json"), json).unwrap();
+    let server = ReqServer::new(engine(&p));
+    let err = server
+        .req_import(Parameters(ImportInput {
+            input: "mcp.json".into(),
+            format: "json".into(),
+            provenance: None,
+        }))
+        .unwrap_err();
+    assert!(err.message.contains("letter case"), "{}", err.message);
+    drop(server);
+    assert!(!p.join("requirements/llr/llr-0001.md").exists());
+    assert_eq!(
+        fs::read(p.join("requirements/llr/LLR-0001.md")).unwrap(),
+        before
+    );
+
+    // Two files whose IDs differ only in case are a duplicate for check.
+    if !p.join("requirements/llr/lLR-0001.md").exists() {
+        // case-sensitive file system: both files can coexist
+        let text = String::from_utf8(before.clone())
+            .unwrap()
+            .replace("id: LLR-0001", "id: llr-0001");
+        fs::write(p.join("requirements/llr/llr-0001.md"), text).unwrap();
+        let issues = engine(&p).validate().unwrap();
+        assert!(
+            issues.iter().any(|i| i
+                .message
+                .contains("'LLR-0001' / 'llr-0001' is defined in more than one file")),
+            "{issues:?}"
+        );
+        fs::remove_file(p.join("requirements/llr/llr-0001.md")).unwrap();
+    }
+
+    use req_engine::namespace::{is_safe_id, is_windows_device_name};
+    for name in ["CON", "nul", "Com1", "LPT9", "aux.md", "PRN.txt"] {
+        assert!(is_windows_device_name(name), "{name}");
+        assert!(!is_safe_id(name), "{name}");
+    }
+    for name in ["COM0", "COM10", "CONSOLE", "HLR-0001", "NULL-1"] {
+        assert!(!is_windows_device_name(name), "{name}");
+    }
+    assert!(!req_engine::upstream::is_safe_relative_path("hlr/NUL.md"));
+    assert!(req_engine::upstream::is_safe_relative_path(
+        "hlr/HLR-0001.md"
+    ));
+}
+
+/// TC-0053-08 — paths through symbolic links and `.git` (Unix).
+// VERIFIES: LLR-0049
+#[cfg(unix)]
+#[test]
+fn symlinked_and_git_paths_are_refused() {
+    use std::os::unix::fs::symlink;
+    let tmp = TempDir::new().unwrap();
+    let p = project(&tmp, "p", "P");
+    let hlr = p.join("requirements/hlr/HLR-0001.md");
+    let before = fs::read(&hlr).unwrap();
+    let git_config = p.join(".git/config");
+    let git_before = fs::read(&git_config).unwrap();
+
+    symlink(p.join("requirements"), p.join("rq")).unwrap();
+    for target in [p.join(".git/config"), p.join("rq/hlr/HLR-0001.md")] {
+        let r = engine(&p).publish(&PublishOptions {
+            output: Some(target.clone()),
+            allow_dirty: true,
+            ..Default::default()
+        });
+        assert!(
+            matches!(r, Err(Error::Config(_))),
+            "{}: {r:?}",
+            target.display()
+        );
+    }
+    assert_eq!(fs::read(&hlr).unwrap(), before);
+    assert_eq!(fs::read(&git_config).unwrap(), git_before);
+
+    // An MCP path through a link that leaves the project is refused.
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("secret.md"),
+        "---\nid: HLR-0099\ntype: hlr\ntitle: \"Secret\"\nstatus: draft\n---\n",
+    )
+    .unwrap();
+    symlink(&outside, p.join("lnk")).unwrap();
+    let server = ReqServer::new(engine(&p));
+    let err = server
+        .req_import(Parameters(ImportInput {
+            input: "lnk/secret.md".into(),
+            format: "markdown".into(),
+            provenance: None,
+        }))
+        .unwrap_err();
+    assert!(
+        err.message.contains("outside the project"),
+        "{}",
+        err.message
+    );
+    assert!(!p.join("requirements/hlr/HLR-0099.md").exists());
 }

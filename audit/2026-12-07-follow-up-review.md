@@ -61,7 +61,7 @@ ID- und Namespace-Prüfung, Lock-Prüfung gegen `..`, `.`, `\`, `:` und absolute
 ## Entscheidungen
 
 - LLR-0033 wird auf `deprecated` gesetzt und die falschen Tags werden entfernt, statt das Überspringen umzusetzen.
-- `req_remove` wird über MCP nicht mehr angeboten.
+- `req_remove` bleibt über MCP für Entwürfe erhalten. Löschen und neu Importieren innerhalb eines Pull Requests erscheint im Entscheidungsbericht als `confirmed` (der Bericht vergleicht mit dem Ziel-Branch); damit ist die Hintertür aus #9 sichtbar und wird beim Merge entschieden. Dafür gibt es einen eigenen Test (TC-0051-09).
 
 ## Behebung
 
