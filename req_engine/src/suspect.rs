@@ -11,13 +11,19 @@ use std::collections::BTreeMap;
 /// Hash of a requirement's normative content: title, text and status.
 ///
 /// Line endings are normalised and surrounding whitespace is trimmed, so a
-/// CRLF checkout or a trailing newline does not change the hash. The result
-/// is the first 16 hex digits of a BLAKE3 hash.
+/// CRLF checkout or a trailing newline does not change the hash. Task-list
+/// checkboxes count as unticked, so ticking an acceptance criterion does not
+/// make the children suspect. The result is the first 16 hex digits of a
+/// BLAKE3 hash.
 // REQ: LLR-0041
 pub fn content_hash(req: &Requirement) -> String {
     let normalise = |s: &str| {
         s.replace("\r\n", "\n")
             .replace('\r', "\n")
+            .lines()
+            .map(untick)
+            .collect::<Vec<_>>()
+            .join("\n")
             .trim()
             .to_string()
     };
@@ -28,6 +34,21 @@ pub fn content_hash(req: &Requirement) -> String {
         req.status.as_str()
     );
     blake3::hash(canonical.as_bytes()).to_hex()[..16].to_string()
+}
+
+/// A task-list item with its checkbox reset (`- [x] a` → `- [ ] a`).
+fn untick(line: &str) -> String {
+    let body = line.trim_start();
+    let indent = &line[..line.len() - body.len()];
+    for bullet in ["- ", "* ", "+ "] {
+        if let Some(rest) = body
+            .strip_prefix(bullet)
+            .and_then(|r| r.strip_prefix("[x]").or_else(|| r.strip_prefix("[X]")))
+        {
+            return format!("{indent}{bullet}[ ]{rest}");
+        }
+    }
+    line.to_string()
 }
 
 /// Record the current hash of every existing parent of `req`.
