@@ -66,6 +66,7 @@ impl Cache {
     }
 
     /// Initialize the database schema
+    // REQ: LLR-0051
     fn initialize(&self) -> Result<()> {
         self.conn
             .execute_batch(&format!(
@@ -172,7 +173,12 @@ impl Cache {
                 version INTEGER NOT NULL
             );
 
-            INSERT OR IGNORE INTO schema_version (version) VALUES ({});
+            -- One row per version, not one per open (code review 2026-12-07, #19).
+            DELETE FROM schema_version WHERE rowid NOT IN
+                (SELECT MIN(rowid) FROM schema_version GROUP BY version);
+            INSERT INTO schema_version (version)
+                SELECT {0} WHERE NOT EXISTS
+                    (SELECT 1 FROM schema_version WHERE version = {0});
         "#,
                 SCHEMA_VERSION
             ))

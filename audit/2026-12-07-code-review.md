@@ -51,8 +51,10 @@ Status: **reproduziert** = mit einem Experiment nachgestellt; **plausibel** = am
 
 | PR | Befunde | Inhalt |
 |---|---|---|
-| 1 | 1, 2, 3, 6, 7, 10, 11, 22 | Eingaben absichern: ID-Validierung, Zielpfade, Frontmatter-Escaping, Bundle-Namespaces, Publish-Ziel, Symlinks, MCP-Pfade |
-| 2 | 4, 5, 12, 14, 15 | Verlässlichkeit von `check`: Dateien statt Cache, vollständiger Scan in einer Transaktion, CI-Vorlagen |
-| 3 | 8, 9, 13, 16–21 | Datentreue: `migrate` zeilengenau, Status-Validierung, MCP-Re-Import ohne Bestätigung, weitere Punkte |
+| [#28](https://github.com/twuerfl/req/pull/28) | 1, 2, 3, 6, 7, 10, 11, 22 (+17 Writer) | Eingaben absichern (LLR-0049, TST-0053): ID-Validierung, Zielpfade, Frontmatter-Escaping, Bundle-Namespaces, Publish-Ziel, Symlinks, MCP-Pfade |
+| [#29](https://github.com/twuerfl/req/pull/29) | 4, 5, 12, 14, 15 | Verlässlichkeit von `check` (LLR-0050, TST-0054): `check` scannt selbst, vollständiger Neuaufbau in einer Transaktion, unbekannte Tags und doppelte IDs gemeldet |
+| [#30](https://github.com/twuerfl/req/pull/30) | 8, 9, 13, 16–21 | Datentreue (LLR-0051, TST-0055; LLR-0047/0048): `migrate` behält Zeilenenden und Felder, ungültiger Status ist ein Fehler, MCP-Re-Import bestätigt nichts, MCP-`migrate` nur Vorschau, UTF-8-tolerant, sortierte Attribute, eine Schema-Zeile, ignorierte Upstream-Dateien, Paginierung, gestaffelter Pull |
+
+Zusätzlich beim Beheben aufgefallen (für den Follow-up): Der Scan liest seit jeher jede Datei neu; das Überspringen unveränderter Dateien, das LLR-0033 beschreibt, ist nicht umgesetzt (nur die Hashes werden gespeichert).
 
 Nach dem Merge folgt ein Follow-up-Review.

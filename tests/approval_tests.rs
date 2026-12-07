@@ -395,6 +395,15 @@ fn range_of(commits: &[&str]) -> ApprovalRange {
 // VERIFIES: LLR-0047
 #[test]
 fn github_adapter() {
+    // Page 1 of the reviews is full (100 comments), page 2 holds a later
+    // CHANGES_REQUESTED that revokes bob's approval: nothing is cut off.
+    let mut page1: Vec<serde_json::Value> = (0..99)
+        .map(|_| json!({ "user": { "login": "eve" }, "state": "COMMENTED" }))
+        .collect();
+    page1.insert(
+        0,
+        json!({ "user": { "login": "bob" }, "state": "APPROVED" }),
+    );
     let api = FakeApi::new(vec![
         (
             "repos/o/r/commits/aaa/pulls",
@@ -409,8 +418,12 @@ fn github_adapter() {
             json!({ "merged_by": { "login": "carol" } }),
         ),
         (
-            "repos/o/r/pulls/8/reviews?per_page=100",
-            json!([{ "user": { "login": "bob" }, "state": "APPROVED" }]),
+            "repos/o/r/pulls/8/reviews?per_page=100&page=1",
+            json!(page1),
+        ),
+        (
+            "repos/o/r/pulls/8/reviews?per_page=100&page=2",
+            json!([{ "user": { "login": "bob" }, "state": "CHANGES_REQUESTED" }]),
         ),
         ("repos/o/r/commits/bbb/pulls", json!([])),
         (
@@ -418,14 +431,28 @@ fn github_adapter() {
             json!([{ "number": 9, "title": "Rebased", "user": { "login": "dan" },
                      "merged_at": "2026-12-02T10:00:00Z", "merge_commit_sha": "zzz" }]),
         ),
+        (
+            "repos/o/r/pulls/9/commits?per_page=100&page=1",
+            json!([{ "sha": "yyy" }, { "sha": "ccc" }]),
+        ),
         ("repos/o/r/pulls/9", json!({ "merged_by": null })),
-        ("repos/o/r/pulls/9/reviews?per_page=100", json!([])),
+        ("repos/o/r/pulls/9/reviews?per_page=100&page=1", json!([])),
+        // A merged PR that does not contain the commit is not taken.
+        (
+            "repos/o/r/commits/ddd/pulls",
+            json!([{ "number": 10, "title": "Other", "user": { "login": "dan" },
+                     "merged_at": "2026-12-03T10:00:00Z", "merge_commit_sha": "xxx" }]),
+        ),
+        (
+            "repos/o/r/pulls/10/commits?per_page=100&page=1",
+            json!([{ "sha": "xxx" }]),
+        ),
     ]);
     let changes = fetch(
         &api,
         Host::GitHub,
         "o/r",
-        &range_of(&["aaa", "bbb", "ccc"]),
+        &range_of(&["aaa", "bbb", "ccc", "ddd"]),
         once(),
     )
     .unwrap();
@@ -435,7 +462,8 @@ fn github_adapter() {
     assert_eq!(a.author.as_deref(), Some("alice"));
     assert_eq!(a.merged_by.as_deref(), Some("carol"));
     assert_eq!(a.merged_at.as_deref(), Some("2026-12-01T10:00:00Z"));
-    assert_eq!(a.reviews, [review("bob", "APPROVED")]);
+    assert_eq!(a.reviews.len(), 101);
+    assert_eq!(evaluate(a).findings, [ApprovalFinding::NotApproved]);
     let b = &changes[1];
     assert_eq!(b.change, None);
     assert_eq!(b.title, "subject bbb");
@@ -445,7 +473,8 @@ fn github_adapter() {
         evaluate(&changes[2]).findings,
         [ApprovalFinding::NotApproved]
     );
-    assert_eq!(api.requested.borrow().len(), 7);
+    assert_eq!(changes[3].change, None, "PR #10 does not contain ddd");
+    assert_eq!(evaluate(&changes[3]).findings, [ApprovalFinding::NoReview]);
 }
 
 /// TC-0050-05 — a commit the host links to its request only after a delay
@@ -465,7 +494,10 @@ fn delayed_request_association_is_retried() {
                 "repos/o/r/pulls/1",
                 vec![json!({ "merged_by": { "login": "alice" } })],
             ),
-            ("repos/o/r/pulls/1/reviews?per_page=100", vec![json!([])]),
+            (
+                "repos/o/r/pulls/1/reviews?per_page=100&page=1",
+                vec![json!([])],
+            ),
         ]
     };
     let retry = Retry {

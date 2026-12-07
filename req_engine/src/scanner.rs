@@ -104,8 +104,18 @@ impl CodeScanner {
 
     // REQ: LLR-0002
     /// Scan a single file for requirement tags
+    // REQ: LLR-0050
+    // REQ: LLR-0051
     pub fn scan_file(&self, path: &Path) -> Result<Vec<FoundTag>> {
-        let content = std::fs::read_to_string(path).map_err(Error::Io)?;
+        // Name the file in read errors; tolerate files that are not UTF-8
+        // (e.g. Latin-1 comments) instead of aborting the whole scan.
+        let bytes = std::fs::read(path).map_err(|e| {
+            Error::Io(std::io::Error::new(
+                e.kind(),
+                format!("{}: {e}", path.display()),
+            ))
+        })?;
+        let content = String::from_utf8_lossy(&bytes);
 
         // Collect into a Vec so the lookahead pass can do random access.
         let lines: Vec<&str> = content.lines().collect();

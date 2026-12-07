@@ -44,6 +44,9 @@ struct Frontmatter {
     aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     attributes: HashMap<String, String>,
+    /// Unknown top-level fields; kept as attributes (LLR-0016).
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, serde_yaml::Value>,
 }
 
 /// The frontmatter `parent:` field: one ID or a list of IDs (LLR-0040).
@@ -243,6 +246,8 @@ impl MarkdownAdapter {
     /// Parse markdown content into a requirement
     // REQ: LLR-0003
     // REQ: LLR-0040
+    // REQ: LLR-0016
+    // REQ: LLR-0051
     pub fn parse_content(
         &self,
         content: &str,
@@ -255,8 +260,13 @@ impl MarkdownAdapter {
             .parse(&frontmatter.req_type)
             .ok_or_else(|| Error::InvalidRequirementType(frontmatter.req_type.clone()))?;
 
-        let status =
-            RequirementStatus::from_str(&frontmatter.status).unwrap_or(RequirementStatus::Draft);
+        // A missing status defaults to draft; an invalid one is an error, not a
+        // silent draft (LLR-0016).
+        let status = match frontmatter.status.trim() {
+            "" => RequirementStatus::Draft,
+            s => RequirementStatus::from_str(s)
+                .ok_or_else(|| Error::Parse(format!("invalid status '{s}'")))?,
+        };
 
         let title = frontmatter.title.clone().unwrap_or_else(|| {
             self.extract_title(body)
@@ -286,6 +296,17 @@ impl MarkdownAdapter {
                 .map(ParentField::into_vec)
                 .unwrap_or_default(),
         );
+        // Unknown top-level fields are preserved as attributes (LLR-0016).
+        for (key, value) in frontmatter.extra {
+            let text = match value {
+                serde_yaml::Value::String(s) => s,
+                other => serde_yaml::to_string(&other)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            };
+            req.attributes.entry(key).or_insert(text);
+        }
         Ok(req)
     }
 
@@ -447,7 +468,24 @@ impl MarkdownAdapter {
     /// fail to parse are reported on stderr and skipped.
     // REQ: LLR-0044
     pub fn read_tree(&self, dir: &Path, exclude: Option<&Path>) -> Vec<Requirement> {
+        let (requirements, errors) = self.read_tree_checked(dir, exclude);
+        for (path, e) in errors {
+            eprintln!("Warning: Failed to parse {}: {}", path.display(), e);
+        }
+        requirements
+    }
+
+    /// Like [`MarkdownAdapter::read_tree`], but returns the files that could
+    /// not be parsed instead of printing them (LLR-0016).
+    // REQ: LLR-0016
+    // REQ: LLR-0051
+    pub fn read_tree_checked(
+        &self,
+        dir: &Path,
+        exclude: Option<&Path>,
+    ) -> (Vec<Requirement>, Vec<(std::path::PathBuf, String)>) {
         let mut requirements = Vec::new();
+        let mut errors = Vec::new();
         for entry in walkdir::WalkDir::new(dir)
             .follow_links(true)
             .into_iter()
@@ -466,13 +504,11 @@ impl MarkdownAdapter {
 
                 match self.parse_file(path) {
                     Ok(req) => requirements.push(req),
-                    Err(e) => {
-                        eprintln!("Warning: Failed to parse {}: {}", path.display(), e);
-                    }
+                    Err(e) => errors.push((path.to_path_buf(), e.to_string())),
                 }
             }
         }
-        requirements
+        (requirements, errors)
     }
 }
 
