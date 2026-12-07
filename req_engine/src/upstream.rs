@@ -51,6 +51,10 @@ pub struct LockedUpstream {
     pub id: String,
     /// Source path as configured.
     pub source: String,
+    /// For an ancestor baseline (HLR-0017): the direct upstream it was pulled
+    /// through. `None` for a configured upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// Upstream `HEAD` commit, if the upstream is a Git repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
@@ -83,6 +87,9 @@ pub struct PullResult {
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub removed: Vec<String>,
+    /// Ancestor baselines pulled through this upstream, sorted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<String>,
 }
 
 /// Full 256-bit BLAKE3 hash of `bytes` (hex).
@@ -283,6 +290,8 @@ pub fn pull(
     local_req_dir: &Path,
     spec: &UpstreamSpec,
     allow_dirty: bool,
+    direct: &[UpstreamSpec],
+    local_ns: Option<&str>,
 ) -> Result<PullResult> {
     let source = base.join(&spec.source);
     let config_path = Config::config_path(&source);
@@ -314,6 +323,32 @@ pub fn pull(
     }
     let selected = select_files(&up.requirements_path(&source), &kinds, &spec.id)?;
 
+    // Ancestors (HLR-0017): the upstream's own pulled baselines come along,
+    // so the chain up to the root is visible here. They must match the
+    // upstream's lock; a directly configured upstream takes precedence.
+    let up_req_dir = up.requirements_path(&source);
+    let broken: Vec<String> = verify(&source, &up_req_dir, up.upstreams()?)
+        .into_iter()
+        .filter(|(severity, _)| *severity == Severity::Error)
+        .map(|(_, msg)| msg)
+        .collect();
+    if !broken.is_empty() {
+        return Err(Error::Config(format!(
+            "upstream '{}' has an inconsistent baseline (run `req check` there): {}",
+            spec.id,
+            broken.join("; ")
+        )));
+    }
+    let ancestors: Vec<LockedUpstream> = read_lock(&source)?
+        .upstream
+        .into_iter()
+        .filter(|a| Some(a.id.as_str()) != local_ns && !direct.iter().any(|d| d.id == a.id))
+        .map(|a| LockedUpstream {
+            via: Some(spec.id.clone()),
+            ..a
+        })
+        .collect();
+
     // Write into a temporary directory, then swap it in; the lock comes last.
     let ext_root = local_req_dir.join(EXTERNAL_DIR);
     fs::create_dir_all(&ext_root)?;
@@ -340,8 +375,40 @@ pub fn pull(
         fs::remove_dir_all(&target)?;
     }
     fs::rename(&tmp, &target)?;
+    for a in &ancestors {
+        let from = up_req_dir.join(EXTERNAL_DIR).join(&a.id);
+        let tmp = ext_root.join(format!(".{}.tmp", a.id));
+        if tmp.exists() {
+            fs::remove_dir_all(&tmp)?;
+        }
+        fs::create_dir_all(&tmp)?;
+        for rel in a.files.keys() {
+            let target = tmp.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(from.join(rel), &target)?;
+        }
+        let target = ext_root.join(&a.id);
+        if target.exists() {
+            fs::remove_dir_all(&target)?;
+        }
+        fs::rename(&tmp, &target)?;
+    }
 
     let mut lock = read_lock(base)?;
+    // Ancestors previously pulled through this upstream that are gone now.
+    for old in lock
+        .upstream
+        .iter()
+        .filter(|u| u.via.as_deref() == Some(spec.id.as_str()))
+        .filter(|u| !ancestors.iter().any(|a| a.id == u.id))
+    {
+        let dir = ext_root.join(&old.id);
+        if dir.exists() {
+            fs::remove_dir_all(dir)?;
+        }
+    }
     let previous = lock
         .upstream
         .iter()
@@ -351,6 +418,7 @@ pub fn pull(
     let entry = LockedUpstream {
         id: spec.id.clone(),
         source: spec.source.clone(),
+        via: None,
         commit: commit.clone(),
         dirty,
         baseline: baseline_hash(&files),
@@ -358,8 +426,15 @@ pub fn pull(
         kinds: up.kinds.clone(),
         files: files.clone(),
     };
-    lock.upstream.retain(|u| u.id != spec.id);
+    lock.upstream.retain(|u| {
+        u.id != spec.id
+            && u.via.as_deref() != Some(spec.id.as_str())
+            && !ancestors.iter().any(|a| a.id == u.id)
+    });
     lock.upstream.push(entry);
+    let mut ancestor_ids: Vec<String> = ancestors.iter().map(|a| a.id.clone()).collect();
+    ancestor_ids.sort();
+    lock.upstream.extend(ancestors);
     write_lock(base, &lock)?;
 
     Ok(PullResult {
@@ -382,6 +457,7 @@ pub fn pull(
             .filter(|f| !files.contains_key(*f))
             .cloned()
             .collect(),
+        ancestors: ancestor_ids,
     })
 }
 
@@ -400,14 +476,22 @@ pub fn verify(
     let ext_root = local_req_dir.join(EXTERNAL_DIR);
 
     for up in &lock.upstream {
-        if !configured.iter().any(|c| c.id == up.id) {
-            issues.push((
+        match &up.via {
+            None if !configured.iter().any(|c| c.id == up.id) => issues.push((
                 Severity::Error,
                 format!(
                     "upstream '{}' is in upstream.lock but not configured",
                     up.id
                 ),
-            ));
+            )),
+            Some(via) if !configured.iter().any(|c| &c.id == via) => issues.push((
+                Severity::Error,
+                format!(
+                    "upstream '{}' was pulled via '{via}', which is not configured",
+                    up.id
+                ),
+            )),
+            _ => {}
         }
         if baseline_hash(&up.files) != up.baseline {
             issues.push((

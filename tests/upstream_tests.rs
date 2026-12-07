@@ -77,8 +77,7 @@ impl Fixture {
 }
 
 /// Upstream `SYS` (Git): HLR-0001 approved, HLR-0002 draft, HLR-0003
-/// deprecated, plus its own pulled baseline `external/TOP`. Local project
-/// `COMP` with `[[upstream]] SYS = "../sys"`.
+/// deprecated. Local project `COMP` with `[[upstream]] SYS = "../sys"`.
 fn fixture(git_upstream: bool) -> Fixture {
     let tmp = TempDir::new().unwrap();
     let up = tmp.path().join("sys");
@@ -99,13 +98,6 @@ fn fixture(git_upstream: bool) -> Fixture {
         create(&engine, RequirementType::Hlr, "Draft", None, Draft);
         create(&engine, RequirementType::Hlr, "Old", None, Deprecated);
     }
-    let top = up.join("requirements/external/TOP/hlr");
-    fs::create_dir_all(&top).unwrap();
-    fs::copy(
-        up.join("requirements/hlr/HLR-0001.md"),
-        top.join("HLR-0009.md"),
-    )
-    .unwrap();
 
     ReqEngine::init(&local, Some("comp")).unwrap();
     edit_config(&local, |c| {
@@ -510,4 +502,130 @@ fn cli_and_mcp_pull() {
         .unwrap();
     let text = format!("{:?}", result.content);
     assert!(text.contains("SYS"), "{text}");
+}
+
+/// A Git project `ns` in `<tmp>/<dir>` pulling `up` (if any) from `../<up dir>`.
+fn level(tmp: &TempDir, dir: &str, ns: &str, up: Option<(&str, &str)>) -> PathBuf {
+    let path = tmp.path().join(dir);
+    fs::create_dir_all(&path).unwrap();
+    git(&path, &["init", "-q"]);
+    fs::write(path.join(".gitignore"), ".req/cache.db*\n").unwrap();
+    ReqEngine::init(&path, Some(dir)).unwrap();
+    edit_config(&path, |c| {
+        c.project_id = Some(ns.into());
+        if let Some((id, source)) = up {
+            c.upstream = vec![UpstreamSpec {
+                id: id.into(),
+                source: format!("../{source}"),
+            }];
+        }
+    });
+    if up.is_some() {
+        ReqEngine::open(&path).unwrap().pull(None, false).unwrap();
+    }
+    path
+}
+
+fn commit_all(dir: &Path) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "step"]);
+}
+
+/// TC-0047-09 — ancestors: a pull brings the upstream's own baselines along,
+/// so a requirement can be traced up to its root across repositories.
+// VERIFIES: LLR-0044
+#[test]
+fn ancestors_are_pulled_and_traceable_to_the_root() {
+    use RequirementStatus::Approved;
+    let tmp = TempDir::new().unwrap();
+    let top = level(&tmp, "top", "TOP", None);
+    create(
+        &ReqEngine::open(&top).unwrap(),
+        RequirementType::Hlr,
+        "Vehicle",
+        None,
+        Approved,
+    );
+    commit_all(&top);
+    let sys = level(&tmp, "sys", "SYS", Some(("TOP", "top")));
+    create(
+        &ReqEngine::open(&sys).unwrap(),
+        RequirementType::Llr,
+        "System",
+        Some("TOP:HLR-0001"),
+        Approved,
+    );
+    commit_all(&sys);
+    let comp = level(&tmp, "comp", "COMP", Some(("SYS", "sys")));
+    let engine = ReqEngine::open(&comp).unwrap();
+    create(
+        &engine,
+        RequirementType::Llr,
+        "Component",
+        Some("SYS:LLR-0001"),
+        Approved,
+    );
+
+    // The lock records TOP as an ancestor pulled through SYS.
+    let lock = read_lock(&comp).unwrap();
+    let ids: Vec<(&str, Option<&str>)> = lock
+        .upstream
+        .iter()
+        .map(|u| (u.id.as_str(), u.via.as_deref()))
+        .collect();
+    assert_eq!(ids, [("SYS", None), ("TOP", Some("SYS"))]);
+    let sys_lock = read_lock(&sys).unwrap();
+    assert_eq!(lock.upstream[1].content, sys_lock.upstream[0].content);
+    assert!(
+        comp.join("requirements/external/TOP/hlr/HLR-0001.md")
+            .is_file()
+    );
+
+    // The trace reaches the root; the check is clean.
+    let tree = engine.trace_tree("LLR-0001").unwrap();
+    assert!(
+        tree.contains("root path: TOP:HLR-0001 → SYS:LLR-0001 → LLR-0001"),
+        "{tree}"
+    );
+    let errors: Vec<_> = messages(&engine)
+        .into_iter()
+        .filter(|(s, _)| *s == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // Bundles list direct upstreams only.
+    commit_all(&comp);
+    let r = engine
+        .publish(&req_engine::bundle::PublishOptions::default())
+        .unwrap();
+    assert_eq!(r.upstream, ["SYS"]);
+
+    // An ancestor file is protected by the lock like a direct one.
+    let ancestor = comp.join("requirements/external/TOP/hlr/HLR-0001.md");
+    let original = fs::read(&ancestor).unwrap();
+    fs::write(&ancestor, b"tampered").unwrap();
+    assert!(
+        messages(&engine).iter().any(|(s, m)| *s == Severity::Error
+            && m.contains("external/TOP/hlr/HLR-0001.md was modified"))
+    );
+    fs::write(&ancestor, original).unwrap();
+
+    // A directly configured upstream takes precedence over the ancestor.
+    edit_config(&comp, |c| {
+        c.upstream.push(UpstreamSpec {
+            id: "TOP".into(),
+            source: "../top".into(),
+        })
+    });
+    ReqEngine::open(&comp).unwrap().pull(None, false).unwrap();
+    let lock = read_lock(&comp).unwrap();
+    assert!(lock.upstream.iter().all(|u| u.via.is_none()), "{lock:?}");
+    assert_eq!(lock.upstream.len(), 2);
+
+    // An upstream whose own baseline is inconsistent is refused.
+    fs::write(sys.join("requirements/external/TOP/hlr/HLR-0001.md"), b"x").unwrap();
+    commit_all(&sys);
+    match ReqEngine::open(&comp).unwrap().pull(Some("SYS"), false) {
+        Err(Error::Config(msg)) => assert!(msg.contains("inconsistent baseline"), "{msg}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
