@@ -366,17 +366,59 @@ impl ReqEngine {
     /// `.req/` outside `.req/bundle/` (LLR-0049).
     // REQ: LLR-0049
     fn ensure_bundle_target(&self, output: &Path) -> Result<()> {
-        let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-        let out = crate::bundle::lexical(&abs(output));
-        let req_dir = crate::bundle::lexical(&abs(&self.config.requirements_path(&self.base)));
-        let dot_req = crate::bundle::lexical(&abs(&self.base.join(".req")));
-        let bundles = dot_req.join("bundle");
-        if out.starts_with(&req_dir) || (out.starts_with(&dot_req) && !out.starts_with(&bundles)) {
+        use crate::bundle::is_within;
+        let req_dir = self.config.requirements_path(&self.base);
+        let dot_req = self.base.join(".req");
+        let refused = is_within(output, &req_dir)
+            || is_within(output, &self.base.join(".git"))
+            || (is_within(output, &dot_req) && !is_within(output, &dot_req.join("bundle")))
+            || std::fs::symlink_metadata(output).is_ok_and(|m| m.file_type().is_symlink());
+        if refused {
             return Err(Error::Config(format!(
-                "refused: {} is inside the requirements directory or .req/ \
-                 (bundles go to .req/bundle/ or outside these directories)",
+                "refused: {} is inside the requirements directory, .git/ or .req/, or a \
+                 symbolic link (bundles go to .req/bundle/ or outside these directories)",
                 output.display()
             )));
+        }
+        Ok(())
+    }
+
+    /// Refuse new IDs that differ from an existing (or another new) ID only
+    /// in letter case: on case-insensitive file systems they name the same
+    /// file (LLR-0049).
+    // REQ: LLR-0049
+    fn ensure_no_case_collision(&self, requirements: &[Requirement]) -> Result<()> {
+        let mut known: HashMap<String, String> = HashMap::new();
+        let existing = self
+            .local_requirement_map()
+            .into_keys()
+            .chain(self.cache.get_all_ids()?);
+        for id in existing {
+            known.insert(id.to_ascii_lowercase(), id);
+        }
+        let mut batch: HashMap<String, &str> = HashMap::new();
+        for req in requirements {
+            let lower = req.id.to_ascii_lowercase();
+            let clash = known
+                .get(&lower)
+                .map(String::as_str)
+                .or_else(|| batch.get(&lower).copied())
+                .filter(|other| *other != req.id);
+            if let Some(other) = clash {
+                return Err(Error::DuplicateId(format!(
+                    "{} (differs from {other} only in letter case)",
+                    req.id
+                )));
+            }
+            if batch
+                .insert(lower, &req.id)
+                .is_some_and(|prev| prev == req.id)
+            {
+                return Err(Error::DuplicateId(format!(
+                    "{} (twice in one batch)",
+                    req.id
+                )));
+            }
         }
         Ok(())
     }
@@ -493,6 +535,7 @@ impl ReqEngine {
             self.ensure_local(&req.id)?;
         }
         self.ensure_safe(requirements)?;
+        self.ensure_no_case_collision(requirements)?;
         for req in requirements {
             self.cache.upsert_requirement(req)?;
         }
@@ -702,16 +745,16 @@ impl ReqEngine {
     pub fn scan(&self, source_override: Option<&Path>, clear: bool) -> Result<ScanResult> {
         let _ = clear;
         self.cache.begin()?;
-        match self.scan_in_transaction(source_override) {
-            Ok(result) => {
-                self.cache.commit()?;
-                Ok(result)
-            }
-            Err(e) => {
-                let _ = self.cache.rollback();
-                Err(e)
-            }
+        // Every exit path ends the transaction: a failed COMMIT (e.g. a locked
+        // database) is rolled back instead of leaving it open (follow-up
+        // review 2026-12-07, B1).
+        let outcome = self
+            .scan_in_transaction(source_override)
+            .and_then(|result| self.cache.commit().map(|()| result));
+        if outcome.is_err() {
+            let _ = self.cache.rollback();
         }
+        outcome
     }
 
     fn scan_in_transaction(&self, source_override: Option<&Path>) -> Result<ScanResult> {
@@ -1292,7 +1335,11 @@ impl ReqEngine {
             });
         }
         // Duplicate IDs in the requirement files (LLR-0050).
-        let mut files_by_id: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        // lower-case ID → (IDs as written, files)
+        let mut files_by_id: std::collections::BTreeMap<
+            String,
+            (std::collections::BTreeSet<String>, Vec<String>),
+        > = Default::default();
         let (mut local, unreadable) = self.read_local_requirements_checked();
         for (path, e) in unreadable {
             issues.push(ValidationIssue {
@@ -1311,14 +1358,20 @@ impl ReqEngine {
                 .as_deref()
                 .map(|f| normalize_path(f, &self.base).to_string_lossy().into_owned())
                 .unwrap_or_default();
-            files_by_id.entry(req.id).or_default().push(file);
+            // Case-insensitive: such IDs name the same file on Windows/macOS.
+            let entry = files_by_id.entry(req.id.to_ascii_lowercase()).or_default();
+            entry.0.insert(req.id);
+            entry.1.push(file);
         }
-        for (id, mut files) in files_by_id.into_iter().filter(|(_, f)| f.len() > 1) {
+        for (ids, mut files) in files_by_id.into_values().filter(|(_, f)| f.len() > 1) {
             files.sort();
+            let shown: Vec<String> = ids.iter().map(|i| format!("'{i}'")).collect();
+            let id = ids.into_iter().next().unwrap_or_default();
             issues.push(ValidationIssue {
                 severity: crate::trace::Severity::Error,
                 message: format!(
-                    "'{id}' is defined in more than one file: {}",
+                    "{} is defined in more than one file: {}",
+                    shown.join(" / "),
                     files.join(", ")
                 ),
                 requirement_id: Some(id),
@@ -1954,6 +2007,7 @@ impl ReqEngine {
             self.ensure_local(&req.id)?;
         }
         self.ensure_safe(&requirements)?;
+        self.ensure_no_case_collision(&requirements)?;
         for req in &requirements {
             if self.requirement_path(req).exists() || self.cache.requirement_exists(&req.id)? {
                 return Err(Error::DuplicateId(req.id.clone()));

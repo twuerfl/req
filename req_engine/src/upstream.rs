@@ -183,9 +183,12 @@ pub fn is_safe_relative_path(rel: &str) -> bool {
     !rel.is_empty()
         && !rel.contains('\\')
         && !rel.contains('\0')
-        && rel
-            .split('/')
-            .all(|c| !c.is_empty() && !c.starts_with('.') && !c.contains(':'))
+        && rel.split('/').all(|c| {
+            !c.is_empty()
+                && !c.starts_with('.')
+                && !c.contains(':')
+                && !req_lib::namespace::is_windows_device_name(c)
+        })
 }
 
 /// Refuse lock entries that could address paths outside `external/<NS>/`

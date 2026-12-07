@@ -91,19 +91,6 @@ fn default_status() -> String {
     "draft".to_string()
 }
 
-/// Input for `req_remove`
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct RemoveInput {
-    /// Requirement ID to remove (e.g. `"LLR-0042"`)
-    pub id: String,
-    /// Purge cache entries only — do not delete the `.md` file
-    #[serde(default)]
-    pub cache_only: bool,
-    /// Skip dependency check (remove even if children or code refs exist)
-    #[serde(default)]
-    pub force: bool,
-}
-
 /// Input for `req_diff`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct DiffInput {
@@ -130,10 +117,23 @@ pub struct CollectInput {
     pub id: Option<String>,
 }
 
+/// Input for `req_remove`
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct RemoveInput {
+    /// Requirement ID to remove (e.g. `"LLR-0042"`)
+    pub id: String,
+    /// Purge cache entries only — do not delete the `.md` file
+    #[serde(default)]
+    pub cache_only: bool,
+    /// Skip dependency check (remove even if children or code refs exist)
+    #[serde(default)]
+    pub force: bool,
+}
+
 /// Input for `req_publish`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PublishInput {
-    /// Output file relative to the project root (default: `.req/bundle/<project_id>.json`)
+    /// Bundle file name in `.req/bundle/` (default: `<project_id>.json`)
     #[serde(default)]
     pub output: Option<String>,
     /// Evidence files (e.g. test reports) to reference by hash, relative to the project root
@@ -245,16 +245,16 @@ impl ReqServer {
     // REQ: LLR-0049
     fn project_path(&self, path: &str) -> Result<PathBuf, ErrorData> {
         let base = self.with_engine(|e| Ok(e.base.clone()))?;
-        let abs = |p: &std::path::Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-        let root = req_engine::bundle::lexical(&abs(&base));
-        let resolved = req_engine::bundle::lexical(&abs(&base.join(path)));
-        if !resolved.starts_with(&root) {
+        let joined = base.join(path);
+        // Resolved with symbolic links: a link inside the project that points
+        // elsewhere is outside the project.
+        if !req_engine::bundle::is_within(&joined, &base) {
             return Err(ErrorData::invalid_params(
                 format!("refused: '{path}' is outside the project"),
                 None,
             ));
         }
-        Ok(resolved)
+        Ok(req_engine::bundle::resolve_real(&joined))
     }
 
     /// Serialize a value to pretty JSON, mapping errors to ErrorData.
@@ -356,11 +356,28 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<PublishInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let output = input
-            .output
-            .as_deref()
-            .map(|p| self.project_path(p))
-            .transpose()?;
+        // Via MCP a bundle goes to `.req/bundle/<name>.json` only (LLR-0049).
+        let output = match input.output.as_deref() {
+            None => None,
+            Some(name) => {
+                let stem = name.strip_suffix(".json").unwrap_or(name);
+                if !req_engine::namespace::is_safe_id(stem) {
+                    return Err(ErrorData::invalid_params(
+                        format!(
+                            "refused: '{name}' is not a bundle file name \
+                             (via MCP bundles are written to .req/bundle/<name>.json)"
+                        ),
+                        None,
+                    ));
+                }
+                let base = self.with_engine(|e| Ok(e.base.clone()))?;
+                Some(
+                    base.join(".req")
+                        .join("bundle")
+                        .join(format!("{stem}.json")),
+                )
+            }
+        };
         let evidence = input
             .evidence
             .iter()

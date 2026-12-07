@@ -525,14 +525,14 @@ fn cli_and_mcp_publish() {
     let server = ReqServer::new(ReqEngine::open(&dir).unwrap());
     let result = server
         .req_publish(Parameters(PublishInput {
-            output: Some("out/b.json".into()),
+            output: Some("b.json".into()),
             evidence: Vec::new(),
             allow_dirty: false,
         }))
         .unwrap();
     let text = format!("{:?}", result.content);
     assert!(text.contains("BMS"), "{text}");
-    assert!(dir.join("out/b.json").is_file());
+    assert!(dir.join(".req/bundle/b.json").is_file());
 }
 
 /// TC-0048-02 — the README documents the bundle format of this version: the

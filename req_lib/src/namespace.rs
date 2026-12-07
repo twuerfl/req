@@ -23,6 +23,19 @@ pub fn is_safe_id(id: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         && !id.contains("..")
         && id.len() <= 128
+        && !is_windows_device_name(id)
+}
+
+/// `true` for names Windows reserves for devices (`CON`, `NUL`, `COM1`, …),
+/// also with an extension: they cannot be used as file names there.
+// REQ: LLR-0049
+pub fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
 }
 
 /// `true` if `id` is a safe reference: a safe local ID, optionally qualified

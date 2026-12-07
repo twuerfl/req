@@ -52,6 +52,8 @@ pub use error::{Error, Result};
 pub use trace::{ImpactResult, OutdatedLink, Severity, TraceGaps, ValidationIssue};
 
 // Re-export req_lib types so dependents need only one import
+/// Namespace and ID helpers of the kernel (LLR-0043, LLR-0049).
+pub use req_lib::namespace;
 pub use req_lib::{
     AiExport, ApprovalEvidence, ApprovalFinding, ApprovalRange, ApprovedChange, AuditBundle,
     CodeRef, Coverage, CriteriaReport, DeepCoverage, FindingSeverity, HostChange,

@@ -528,3 +528,63 @@ fn mcp_reimport_and_migrate_make_no_decision() {
         "MCP migrate rewrote a file"
     );
 }
+
+/// TC-0051-09 — removing and re-importing a suspect draft through MCP is
+/// not a hidden confirmation: the decision report lists it as `confirmed`.
+// VERIFIES: LLR-0048
+#[test]
+fn mcp_remove_and_reimport_is_reported() {
+    let tmp = TempDir::new().unwrap();
+    let p = project(&tmp, "p", "P");
+    add(
+        &p,
+        RequirementType::Hlr,
+        "Top",
+        None,
+        RequirementStatus::Approved,
+    );
+    add(
+        &p,
+        RequirementType::Llr,
+        "Draft child",
+        Some("HLR-0001"),
+        RequirementStatus::Draft,
+    );
+    commit(&p);
+    set_text(&p, "hlr/HLR-0001.md", "title: \"Top\"", "title: \"Top v2\"");
+    commit(&p);
+    engine(&p).scan(None, false).unwrap();
+    assert_eq!(engine(&p).gaps().unwrap().suspect, ["LLR-0001"]);
+
+    let server = ReqServer::new(engine(&p));
+    server
+        .req_remove(Parameters(RemoveInput {
+            id: "LLR-0001".into(),
+            cache_only: false,
+            force: false,
+        }))
+        .unwrap();
+    fs::write(
+        p.join("again.json"),
+        r#"[{"id":"LLR-0001","type":"llr","title":"Draft child","status":"draft","text":"","parent":"HLR-0001"}]"#,
+    )
+    .unwrap();
+    server
+        .req_import(Parameters(ImportInput {
+            input: "again.json".into(),
+            format: "json".into(),
+            provenance: None,
+        }))
+        .unwrap();
+    drop(server);
+    fs::remove_file(p.join("again.json")).unwrap();
+
+    // The link is no longer suspect ...
+    assert!(engine(&p).gaps().unwrap().suspect.is_empty());
+    // ... but the reviewer sees it as a decision.
+    assert!(
+        decisions(&p).contains(&(DecisionKind::Confirmed, "LLR-0001".to_string())),
+        "{:?}",
+        decisions(&p)
+    );
+}

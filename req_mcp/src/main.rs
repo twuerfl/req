@@ -55,7 +55,9 @@ async fn main() -> anyhow::Result<()> {
         Ok(p) => std::path::PathBuf::from(p),
         Err(_) => std::env::current_dir()?,
     };
-    let engine = ReqEngine::open(&base).map_err(|e| {
+    // Wait briefly for a cache locked by a concurrent CLI call instead of
+    // failing at once (follow-up review 2026-12-07, B1).
+    let engine = ReqEngine::open_with_wait(&base, 5).map_err(|e| {
         anyhow::anyhow!(
             "Failed to open req project in {}: {}. Run `req init` first.",
             base.display(),
