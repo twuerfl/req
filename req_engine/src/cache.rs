@@ -140,6 +140,13 @@ impl Cache {
                 PRIMARY KEY (source, target, type)
             );
 
+            -- REQ tags naming a requirement that does not exist (LLR-0050).
+            CREATE TABLE IF NOT EXISTS undefined_refs (
+                req_id TEXT NOT NULL,
+                file TEXT NOT NULL,
+                line INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS file_hashes (
                 path TEXT PRIMARY KEY,
                 hash TEXT NOT NULL,
@@ -628,12 +635,60 @@ impl Cache {
         Ok(())
     }
 
-    /// Clear all code references, VERIFIES links, and criterion links (used by scan --clear).
+    /// Clear all code references, VERIFIES links, criterion links and tags on
+    /// unknown IDs (every scan rebuilds them, LLR-0050).
     pub fn clear_code_refs(&self) -> Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM code_refs; DELETE FROM links; DELETE FROM criterion_links;",
+            "DELETE FROM code_refs; DELETE FROM links; DELETE FROM criterion_links; \
+             DELETE FROM undefined_refs;",
         )?;
         Ok(())
+    }
+
+    /// Start a transaction that later reads see completely or not at all
+    /// (LLR-0050).
+    // REQ: LLR-0050
+    pub fn begin(&self) -> Result<()> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(())
+    }
+
+    /// Commit the transaction started with [`Cache::begin`].
+    pub fn commit(&self) -> Result<()> {
+        self.conn.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    /// Roll back the transaction started with [`Cache::begin`].
+    pub fn rollback(&self) -> Result<()> {
+        self.conn.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
+    /// Record a `REQ:` tag naming a requirement that does not exist.
+    // REQ: LLR-0050
+    pub fn insert_undefined_ref(&self, req_id: &str, file: &Path, line: usize) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO undefined_refs (req_id, file, line) VALUES (?1, ?2, ?3)",
+            params![req_id, file.to_string_lossy().to_string(), line as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Tags on unknown IDs as `(id, file, line)`, sorted.
+    // REQ: LLR-0050
+    pub fn get_undefined_refs(&self) -> Result<Vec<(String, PathBuf, usize)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT req_id, file, line FROM undefined_refs ORDER BY req_id, file, line",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                PathBuf::from(r.get::<_, String>(1)?),
+                r.get::<_, i64>(2)? as usize,
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     // ========== Criterion Links ==========

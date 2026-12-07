@@ -305,8 +305,13 @@ impl ReqServer {
 
     /// Validate all traceability links and return any issues.
     #[tool(description = "Validate all requirement links and return a list of errors and warnings")]
+    // REQ: LLR-0050
     pub fn req_check(&self) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| e.validate())?;
+        // Check the repository, not a possibly stale cache (LLR-0050).
+        let result = self.with_engine(|e| {
+            e.scan(None, false)?;
+            e.validate()
+        })?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))
