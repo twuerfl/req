@@ -5,7 +5,6 @@
 
 use crate::error::engine_err;
 use req_engine::ai_import::ImportOptions;
-use req_engine::provenance;
 use req_engine::{ReqEngine, RequirementStatus};
 use rmcp::model::{CallToolResult, Content, ErrorData};
 use rmcp::{
@@ -623,11 +622,10 @@ impl ReqServer {
 
     /// Validate that all requirements have valid provenance.
     #[tool(
-        description = "Check provenance of all requirements — verifies tool_version attributes and detects manual editing. Returns an array of provenance violations as JSON."
+        description = "List requirement files without tool provenance (no `tool_version` in the frontmatter, i.e. created or rewritten outside the tool). Returns an array of provenance violations (req_id, file, reason) as JSON."
     )]
     pub fn req_check_provenance(&self) -> Result<CallToolResult, ErrorData> {
-        let violations =
-            self.with_engine(|e| provenance::check_all_provenance(&e.base, e.cache()))?;
+        let violations = self.with_engine(|e| e.check_provenance())?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &violations,
         )?)]))

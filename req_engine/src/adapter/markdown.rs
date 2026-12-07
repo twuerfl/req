@@ -153,6 +153,40 @@ pub fn set_parent_hashes_in_content(content: &str, req: &Requirement) -> Result<
     Ok(out.join(nl))
 }
 
+/// Set `tool_version` in the frontmatter of a requirement file to the
+/// running tool's version (LLR-0013): replaces an existing line, otherwise
+/// inserts one after `status:` (or before the closing `---`). Line endings
+/// are kept.
+// REQ: LLR-0013
+pub fn set_tool_version_in_content(content: &str) -> Result<String> {
+    let nl = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut lines: Vec<String> = content.split(nl).map(str::to_string).collect();
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return Err(Error::Parse("No YAML frontmatter found".to_string()));
+    }
+    let end = lines
+        .iter()
+        .skip(1)
+        .position(|l| l.trim_end() == "---")
+        .map(|i| i + 1)
+        .ok_or_else(|| Error::Parse("Unclosed YAML frontmatter".to_string()))?;
+    let line = format!("tool_version: {}", env!("CARGO_PKG_VERSION"));
+    match (1..end).find(|&i| lines[i].starts_with("tool_version:")) {
+        Some(i) => lines[i] = line,
+        None => {
+            let at = (1..end)
+                .find(|&i| lines[i].starts_with("status:"))
+                .map_or(end, |i| i + 1);
+            lines.insert(at, line);
+        }
+    }
+    Ok(lines.join(nl))
+}
+
 /// Markdown adapter for reading/writing requirements
 pub struct MarkdownAdapter {
     /// Kinds accepted in the frontmatter `type:` field.
