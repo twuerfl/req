@@ -326,8 +326,29 @@ pub fn validate_ref(git_ref: &str) -> Result<()> {
     Ok(())
 }
 
+/// The `git` subcommands the engine may run: read-only and local, none of
+/// them contacts a remote (LLR-0042). Every Git call of the engine goes
+/// through [`git`], which refuses any other subcommand.
+pub const READ_ONLY_GIT_COMMANDS: &[&str] = &[
+    "diff",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "merge-base",
+    "rev-parse",
+    "show",
+    "status",
+];
+
 /// Run a read-only `git` subcommand in `dir` and return its stdout.
+// REQ: LLR-0042
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let command = args.first().copied().unwrap_or_default();
+    if !READ_ONLY_GIT_COMMANDS.contains(&command) {
+        return Err(Error::Git(format!(
+            "git {command} is not permitted (read-only, local commands only)"
+        )));
+    }
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
