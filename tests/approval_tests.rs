@@ -8,13 +8,14 @@ use req_engine::{
     ApprovalFinding, ApprovalRange, Error, HostChange, RangeCommit, ReqEngine, RequirementStatus,
     RequirementType, Review, Severity,
 };
-use req_host::{Host, HostApi, fetch, repository_from_url};
+use req_host::{Host, HostApi, Retry, fetch, repository_from_url};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -327,19 +328,26 @@ fn publish_with_approvals() {
     );
 }
 
-/// Fake host API: canned responses by path, records the requested paths.
+/// Fake host API: canned responses by path (a list is answered in order,
+/// its last entry repeating), records the requested paths.
 struct FakeApi {
-    responses: HashMap<String, Value>,
+    responses: RefCell<HashMap<String, Vec<Value>>>,
     requested: RefCell<Vec<String>>,
 }
 
 impl FakeApi {
     fn new(responses: Vec<(&str, Value)>) -> Self {
+        Self::sequence(responses.into_iter().map(|(k, v)| (k, vec![v])).collect())
+    }
+
+    fn sequence(responses: Vec<(&str, Vec<Value>)>) -> Self {
         Self {
-            responses: responses
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v))
-                .collect(),
+            responses: RefCell::new(
+                responses
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            ),
             requested: RefCell::new(Vec::new()),
         }
     }
@@ -348,10 +356,23 @@ impl FakeApi {
 impl HostApi for FakeApi {
     fn get(&self, path: &str) -> Result<Value, String> {
         self.requested.borrow_mut().push(path.to_string());
-        self.responses
-            .get(path)
-            .cloned()
-            .ok_or_else(|| format!("unexpected request {path}"))
+        let mut responses = self.responses.borrow_mut();
+        let answers = responses
+            .get_mut(path)
+            .ok_or_else(|| format!("unexpected request {path}"))?;
+        Ok(if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        })
+    }
+}
+
+/// One lookup per commit, no waiting.
+fn once() -> Retry {
+    Retry {
+        attempts: 1,
+        delay: Duration::ZERO,
     }
 }
 
@@ -400,7 +421,14 @@ fn github_adapter() {
         ("repos/o/r/pulls/9", json!({ "merged_by": null })),
         ("repos/o/r/pulls/9/reviews?per_page=100", json!([])),
     ]);
-    let changes = fetch(&api, Host::GitHub, "o/r", &range_of(&["aaa", "bbb", "ccc"])).unwrap();
+    let changes = fetch(
+        &api,
+        Host::GitHub,
+        "o/r",
+        &range_of(&["aaa", "bbb", "ccc"]),
+        once(),
+    )
+    .unwrap();
     let a = &changes[0];
     assert_eq!(a.change.as_deref(), Some("#8"));
     assert_eq!(a.title, "Feature");
@@ -418,6 +446,46 @@ fn github_adapter() {
         [ApprovalFinding::NotApproved]
     );
     assert_eq!(api.requested.borrow().len(), 7);
+}
+
+/// TC-0050-05 — a commit the host links to its request only after a delay
+/// is looked up again instead of being reported as a direct push.
+// VERIFIES: LLR-0047
+#[test]
+fn delayed_request_association_is_retried() {
+    let pr = json!([{ "number": 1, "title": "Rebased", "user": { "login": "alice" },
+                      "merged_at": "2026-12-06T19:20:40Z", "merge_commit_sha": "eee" }]);
+    let responses = || {
+        vec![
+            (
+                "repos/o/r/commits/eee/pulls",
+                vec![json!([]), json!([]), pr.clone()],
+            ),
+            (
+                "repos/o/r/pulls/1",
+                vec![json!({ "merged_by": { "login": "alice" } })],
+            ),
+            ("repos/o/r/pulls/1/reviews?per_page=100", vec![json!([])]),
+        ]
+    };
+    let retry = Retry {
+        attempts: 4,
+        delay: Duration::ZERO,
+    };
+    let api = FakeApi::sequence(responses());
+    let changes = fetch(&api, Host::GitHub, "o/r", &range_of(&["eee"]), retry).unwrap();
+    assert_eq!(changes[0].change.as_deref(), Some("#1"));
+    assert_eq!(api.requested.borrow().len(), 5); // 3 lookups + PR + reviews
+
+    // A single lookup would have reported a direct push.
+    let api = FakeApi::sequence(responses());
+    let changes = fetch(&api, Host::GitHub, "o/r", &range_of(&["eee"]), once()).unwrap();
+    assert_eq!(changes[0].change, None);
+    // A real direct push costs exactly the configured number of lookups.
+    let api = FakeApi::new(vec![("repos/o/r/commits/eee/pulls", json!([]))]);
+    fetch(&api, Host::GitHub, "o/r", &range_of(&["eee"]), retry).unwrap();
+    assert_eq!(api.requested.borrow().len(), 4);
+    assert_eq!(Retry::default().attempts, 4);
 }
 
 /// TC-0050-06 — GitLab adapter against recorded responses.
@@ -440,7 +508,14 @@ fn gitlab_adapter() {
                                      { "user": { "username": "bob" } } ] }),
         ),
     ]);
-    let changes = fetch(&api, Host::GitLab, "grp/sub/proj", &range_of(&["ddd"])).unwrap();
+    let changes = fetch(
+        &api,
+        Host::GitLab,
+        "grp/sub/proj",
+        &range_of(&["ddd"]),
+        once(),
+    )
+    .unwrap();
     let c = &changes[0];
     assert_eq!(c.change.as_deref(), Some("!4"));
     assert_eq!(c.author.as_deref(), Some("alice"));

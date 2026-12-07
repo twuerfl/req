@@ -434,18 +434,8 @@ impl Cli {
             }
         };
 
-        match result {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if self.format == "text" {
-                    eprintln!("{}: {}", "Error".red(), e);
-                }
-                if self.strict {
-                    std::process::exit(1);
-                }
-                Err(e)
-            }
-        }
+        // The caller (`main`) reports the error once.
+        result
     }
 
     fn cmd_init(&self, base: &std::path::Path, name: Option<&str>) -> anyhow::Result<()> {
@@ -663,8 +653,14 @@ impl Cli {
             })?,
         };
         let host = host.host();
-        let changes = req_host::fetch(&req_host::CliApi::new(host), host, &repository, &range)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let changes = req_host::fetch(
+            &req_host::CliApi::new(host),
+            host,
+            &repository,
+            &range,
+            req_host::Retry::default(),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
         Ok(req_engine::bundle::ApprovalInput {
             host: host.as_str().to_string(),
             repository,

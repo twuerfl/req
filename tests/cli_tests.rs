@@ -361,3 +361,61 @@ fn hook_install_strict_writes_strict_flag() {
         "strict hook should contain '--strict', got:\n{content}"
     );
 }
+
+/// TC-006 — writing to a closed pipe (`req … | head`) ends quietly instead
+/// of panicking.
+// VERIFIES: TST-0027
+#[cfg(unix)]
+#[test]
+fn closed_stdout_pipe_does_not_panic() {
+    use std::process::Stdio;
+    let project = scratch_project();
+    let mut child = req()
+        .arg("list")
+        .arg("--base")
+        .arg(project.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn req");
+    drop(child.stdout.take()); // close the reading end before req writes
+    let out = child.wait_with_output().expect("wait for req");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+/// TC-007 — an error is reported exactly once.
+// VERIFIES: TST-0027
+#[test]
+fn error_is_reported_once() {
+    let project = scratch_project();
+    let out = req()
+        .args(["trace", "NOPE-0001", "--base"])
+        .arg(project.path())
+        .output()
+        .expect("run req");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches("Requirement not found").count(),
+        1,
+        "{stderr}"
+    );
+}
+
+/// A project of its own with one requirement, so tests that run `req` in
+/// parallel never share a `cache.db`.
+fn scratch_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["init"][..], &["new", "hlr", "Scratch"][..]] {
+        let ok = req()
+            .args(args)
+            .arg("--base")
+            .arg(dir.path())
+            .status()
+            .expect("run req")
+            .success();
+        assert!(ok, "req {args:?}");
+    }
+    dir
+}
