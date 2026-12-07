@@ -400,7 +400,13 @@ fn letter_case_and_device_names_are_refused() {
         .unwrap_err();
     assert!(err.message.contains("letter case"), "{}", err.message);
     drop(server);
-    assert!(!p.join("requirements/llr/llr-0001.md").exists());
+    // Compare the names on disk: on Windows/macOS `exists()` would find
+    // LLR-0001.md under the other spelling.
+    let names: Vec<String> = fs::read_dir(p.join("requirements/llr"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n == "llr-0001.md"), "{names:?}");
     assert_eq!(
         fs::read(p.join("requirements/llr/LLR-0001.md")).unwrap(),
         before
