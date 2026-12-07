@@ -1,5 +1,5 @@
 //! Downstream bundles: `req collect`, `.req/downstream.lock` and coverage
-//! across levels (LLR-0046, experimental).
+//! across levels (LLR-0046).
 //!
 //! `req collect` copies the trace bundle of each configured downstream byte
 //! for byte to `.req/downstream/<ID>.json` and records its hash in the lock.

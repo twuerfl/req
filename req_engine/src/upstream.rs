@@ -1,5 +1,4 @@
-//! Upstream baselines: `req pull` and `.req/upstream.lock` (LLR-0044,
-//! experimental).
+//! Upstream baselines: `req pull` and `.req/upstream.lock` (LLR-0044).
 //!
 //! `req pull` copies the approved and deprecated requirement files of an
 //! upstream project (a local path — submodule, subtree or CI checkout) byte for

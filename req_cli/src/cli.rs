@@ -238,7 +238,7 @@ pub enum Commands {
         all: bool,
     },
 
-    /// Pull upstream baselines into requirements/external/ (experimental)
+    /// Pull upstream baselines into requirements/external/
     Pull {
         /// Upstream ID to pull (default: all configured upstreams)
         id: Option<String>,
@@ -247,13 +247,13 @@ pub enum Commands {
         allow_dirty: bool,
     },
 
-    /// Collect downstream trace bundles into .req/downstream/ (experimental)
+    /// Collect downstream trace bundles into .req/downstream/
     Collect {
         /// Downstream ID to collect (default: all configured downstreams)
         id: Option<String>,
     },
 
-    /// Write this project's trace bundle for the level above (experimental)
+    /// Write this project's trace bundle for the level above
     Publish {
         /// Output file (default: .req/bundle/<project_id>.json)
         #[arg(long, short)]
@@ -275,7 +275,7 @@ pub enum Commands {
         since: Option<String>,
     },
 
-    /// Show the approvals of the changes since the last bundle (experimental)
+    /// Show the approvals of the changes since the last bundle
     Approvals {
         /// Git host (uses `gh` / `glab`)
         #[arg(long, value_name = "HOST")]

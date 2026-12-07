@@ -1,4 +1,4 @@
-//! Trace bundle schema (LLR-0045, experimental).
+//! Trace bundle schema (LLR-0045).
 //!
 //! A trace bundle reports a node's requirements and verification evidence to
 //! the level above. Field order is the serialisation order; every list is

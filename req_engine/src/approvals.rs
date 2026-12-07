@@ -1,4 +1,4 @@
-//! Approval evidence (LLR-0047, experimental).
+//! Approval evidence (LLR-0047).
 //!
 //! The qualified core never talks to a Git host. It determines the commit
 //! range from local Git, reduces the reviews a host adapter (`req_host`)

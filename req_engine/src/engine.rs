@@ -673,7 +673,7 @@ impl ReqEngine {
 
     // ── Trace bundles ─────────────────────────────────────────────────────────
 
-    /// Write this node's trace bundle (LLR-0045, experimental).
+    /// Write this node's trace bundle (LLR-0045).
     ///
     /// Requires `project_id`, an upstream baseline that matches the lock, and
     /// (in Git) a clean working tree unless `allow_dirty` is set. The project
