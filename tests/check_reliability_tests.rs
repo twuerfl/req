@@ -386,7 +386,8 @@ fn reading_commands_see_the_current_files() {
     let (_, list) = run(&base, &["list"]);
     assert!(list.contains("Top v2"), "{list}");
     let (_, trace) = run(&base, &["trace", "LLR-0001"]);
-    assert!(trace.contains("src/b.rs"), "{trace}");
+    // `b.rs` only: the separator is `\` on Windows.
+    assert!(trace.contains("b.rs"), "{trace}");
 
     fs::write(&hlr, text.replace("title: \"Top\"", "title: \"Top v3\"")).unwrap();
     let server = ReqServer::new(engine(&base));
