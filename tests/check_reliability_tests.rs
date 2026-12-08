@@ -362,3 +362,41 @@ fn relative_base_does_not_duplicate_references() {
     );
     drop(t);
 }
+
+/// TC-0054-11 — reading commands show the repository state, not a stale
+/// cache: after a parent changes, `gaps`, `trace`, `list` and `coverage`
+/// (CLI and MCP) see it without a manual scan.
+// VERIFIES: LLR-0050
+#[test]
+fn reading_commands_see_the_current_files() {
+    use req_mcp::server::IdInput;
+    use rmcp::handler::server::wrapper::Parameters;
+    let (_t, base) = project();
+    implement(&base);
+    engine(&base).scan(None, false).unwrap();
+    let hlr = base.join("requirements/hlr/HLR-0001.md");
+    let text = fs::read_to_string(&hlr).unwrap();
+    fs::write(&hlr, text.replace("title: \"Top\"", "title: \"Top v2\"")).unwrap();
+    fs::write(base.join("src/b.rs"), "// REQ\u{3a} LLR-0001\nfn b() {}\n").unwrap();
+
+    let (_, gaps) = run(&base, &["gaps"]);
+    assert!(gaps.contains("LLR-0001"), "{gaps}");
+    let (_, trace) = run(&base, &["trace", "HLR-0001"]);
+    assert!(trace.contains("Top v2"), "{trace}");
+    let (_, list) = run(&base, &["list"]);
+    assert!(list.contains("Top v2"), "{list}");
+    let (_, trace) = run(&base, &["trace", "LLR-0001"]);
+    // `b.rs` only: the separator is `\` on Windows.
+    assert!(trace.contains("b.rs"), "{trace}");
+
+    fs::write(&hlr, text.replace("title: \"Top\"", "title: \"Top v3\"")).unwrap();
+    let server = ReqServer::new(engine(&base));
+    let gaps = format!("{:?}", server.req_gaps().unwrap().content);
+    assert!(gaps.contains("LLR-0001"), "{gaps}");
+    let trace = server
+        .req_trace(Parameters(IdInput {
+            id: "HLR-0001".into(),
+        }))
+        .unwrap();
+    assert!(format!("{:?}", trace.content).contains("Top v3"));
+}

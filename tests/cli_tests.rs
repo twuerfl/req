@@ -458,3 +458,28 @@ fn output_format_is_honoured_or_refused() {
     let (ok, stdout, _) = run(&["export", "-f", "markdown"]);
     assert!(ok && stdout.starts_with("---"), "{stdout}");
 }
+
+/// TC-009 — `req import` keeps its own `-f/--format`: Markdown and JSON
+/// files exported by `req export` import again.
+// VERIFIES: TST-0027
+// VERIFIES: LLR-0006
+#[test]
+fn import_keeps_its_own_format_option() {
+    let project = scratch_project();
+    let base = project.path();
+    let run = |args: &[&str]| {
+        let out = req().args(args).arg("--base").arg(base).output().unwrap();
+        assert!(
+            out.status.success(),
+            "req {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let md = base.join("exp.md");
+    let json = base.join("exp.json");
+    run(&["export", "-f", "markdown", "-o", md.to_str().unwrap()]);
+    run(&["export", "-o", json.to_str().unwrap()]);
+    run(&["import", md.to_str().unwrap()]);
+    run(&["import", md.to_str().unwrap(), "--format", "markdown"]);
+    run(&["import", json.to_str().unwrap(), "-f", "json"]);
+}

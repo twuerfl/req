@@ -6,7 +6,7 @@
 | --- | --- |
 | `init` | Initialise a new requirements project |
 | `new <type> <title>` | Create a new HLR, LLR, or TST requirement |
-| `scan [--clear]` | Scan source code for `REQ:` / `VERIFIES:` tags |
+| `scan [--source <dir>]` | Scan source code for `REQ:` / `VERIFIES:` tags (`check`, `gaps`, `coverage`, `trace`, `impact` and `list` scan first themselves) |
 | `import <dir>` | (Re-)load requirement Markdown files into the cache |
 | `import-ai <file>` | Import AI-generated suggestions (forced `draft` status) |
 | `import-reqif <file>` | Import from ReqIF (requires `reqif` feature) |
@@ -46,7 +46,7 @@ req audit independence [--id LLR-XXXX]  # Check impl/test author independence vi
 | Option | Description |
 | --- | --- |
 | `--base <DIR>` | Override project root (default: current directory) |
-| `--format text\|json` | Output format; a command without JSON output refuses `json` with an error (`export` has its own `--format`) |
+| `--format text\|json` | Output format; a command without JSON output refuses `json` with an error (`export` and `import` have their own `--format`) |
 | `--strict` | Exit 1 on warnings |
 | `--wait <seconds>` | Wait for a locked `cache.db` before failing (useful when MCP server is running) |
 

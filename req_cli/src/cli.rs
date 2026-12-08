@@ -382,13 +382,26 @@ impl Cli {
         )
     }
 
+    /// Open the engine for a reading command and bring the cache up to date
+    /// first, like `check` (LLR-0050): requirement files and tags are read
+    /// again, so the output never shows a stale state.
+    // REQ: LLR-0050
+    fn fresh_engine(&self, base: &std::path::Path) -> anyhow::Result<ReqEngine> {
+        let engine = ReqEngine::open_with_wait(base, self.wait.max(30))?;
+        engine.scan(None, false)?;
+        Ok(engine)
+    }
+
     // REQ: LLR-0006
     pub fn run(&self) -> anyhow::Result<()> {
         let base = self.base_dir();
         // An output format is honoured or refused, never ignored.
-        // `export` has its own `-f/--format` (json, markdown).
+        // `export` and `import` have their own `-f/--format` (json, markdown).
         match self.format.as_str() {
-            _ if matches!(self.command, Commands::Export { .. }) => {}
+            _ if matches!(
+                self.command,
+                Commands::Export { .. } | Commands::Import { .. }
+            ) => {}
             "text" => {}
             "json" if self.supports_json() => {}
             "json" => anyhow::bail!("JSON output (-f json) is not supported by this command"),
@@ -854,7 +867,7 @@ impl Cli {
     }
 
     fn cmd_trace(&self, base: &std::path::Path, id: &str) -> anyhow::Result<()> {
-        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let engine = self.fresh_engine(base)?;
         let tree = engine.trace_tree(id)?;
         println!("{}", tree);
         Ok(())
@@ -862,7 +875,7 @@ impl Cli {
 
     // REQ: LLR-0018
     fn cmd_coverage(&self, base: &std::path::Path) -> anyhow::Result<()> {
-        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let engine = self.fresh_engine(base)?;
         let coverage = engine.coverage()?;
         // REQ: LLR-0046
         let deep = engine.deep_summary()?;
@@ -939,7 +952,7 @@ impl Cli {
     }
 
     fn cmd_gaps(&self, base: &std::path::Path) -> anyhow::Result<()> {
-        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let engine = self.fresh_engine(base)?;
         let gaps = engine.gaps_full()?;
         // Requirements refined downstream are verified there (LLR-0046).
         let graph = engine.graph()?;
@@ -1152,7 +1165,7 @@ impl Cli {
 
     // REQ: LLR-0020
     fn cmd_impact(&self, base: &std::path::Path, id: &str) -> anyhow::Result<()> {
-        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let engine = self.fresh_engine(base)?;
         let impact = engine.impact(id)?;
 
         println!("Impact Analysis for {}", id);
@@ -1424,7 +1437,7 @@ impl Cli {
     }
 
     fn cmd_list(&self, base: &std::path::Path, filter_type: Option<&str>) -> anyhow::Result<()> {
-        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        let engine = self.fresh_engine(base)?;
 
         let filter = filter_type
             .map(|t| {
