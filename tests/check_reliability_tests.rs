@@ -332,3 +332,33 @@ fn parallel_checks_wait_for_the_lock() {
         assert!(!out.to_lowercase().contains("locked"), "{out}");
     }
 }
+
+/// TC-0054-10 — with a relative `--base`, `scan --source` replaces the
+/// references of a configured scan instead of duplicating them (follow-up
+/// review 2, R1).
+// VERIFIES: LLR-0050
+#[test]
+fn relative_base_does_not_duplicate_references() {
+    let (t, base) = project();
+    implement(&base);
+    let name = base.file_name().unwrap().to_str().unwrap().to_string();
+    let parent = base.parent().unwrap();
+    let run_rel = |args: &[&str]| {
+        let ok = Command::new(req_bin())
+            .current_dir(parent)
+            .args(["-b", &name])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{args:?}");
+    };
+    run_rel(&["scan"]);
+    let before = engine(&base).cache().get_all_code_refs().unwrap().len();
+    run_rel(&["scan", "--source", &format!("{name}/src")]);
+    assert_eq!(
+        engine(&base).cache().get_all_code_refs().unwrap().len(),
+        before
+    );
+    drop(t);
+}

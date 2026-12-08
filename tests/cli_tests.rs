@@ -419,3 +419,42 @@ fn scratch_project() -> tempfile::TempDir {
     }
     dir
 }
+
+/// TC-008 — an output format is honoured or refused, never ignored:
+/// `gaps -f json` writes JSON, commands without JSON output and unknown
+/// formats fail, `export -f markdown` keeps its own format.
+// VERIFIES: TST-0027
+// VERIFIES: LLR-0006
+#[test]
+fn output_format_is_honoured_or_refused() {
+    let project = scratch_project();
+    let run = |args: &[&str]| {
+        let out = req()
+            .args(args)
+            .arg("--base")
+            .arg(project.path())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, stdout, _) = run(&["-f", "json", "gaps"]);
+    assert!(ok);
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("gaps JSON");
+    assert_eq!(json["hlr_without_llr"], serde_json::json!(["HLR-0001"]));
+    assert!(json["llr_without_tests"].is_array());
+
+    let (ok, stdout, stderr) = run(&["-f", "json", "list"]);
+    assert!(!ok && stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("not supported"), "{stderr}");
+    let (ok, _, stderr) = run(&["-f", "xml", "coverage"]);
+    assert!(
+        !ok && stderr.contains("unknown output format 'xml'"),
+        "{stderr}"
+    );
+    let (ok, stdout, _) = run(&["export", "-f", "markdown"]);
+    assert!(ok && stdout.starts_with("---"), "{stdout}");
+}

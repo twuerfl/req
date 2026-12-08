@@ -363,9 +363,37 @@ impl Cli {
             .unwrap_or_else(|| std::env::current_dir().unwrap())
     }
 
+    /// `true` for commands that write JSON with `-f json` (`audit
+    /// export-context` always writes JSON).
+    fn supports_json(&self) -> bool {
+        matches!(
+            self.command,
+            Commands::Pull { .. }
+                | Commands::Collect { .. }
+                | Commands::Publish { .. }
+                | Commands::Approvals { .. }
+                | Commands::Confirm { .. }
+                | Commands::Coverage
+                | Commands::Gaps
+                | Commands::Check { .. }
+                | Commands::CheckProvenance
+                | Commands::Migrate { .. }
+                | Commands::Audit { .. }
+        )
+    }
+
     // REQ: LLR-0006
     pub fn run(&self) -> anyhow::Result<()> {
         let base = self.base_dir();
+        // An output format is honoured or refused, never ignored.
+        // `export` has its own `-f/--format` (json, markdown).
+        match self.format.as_str() {
+            _ if matches!(self.command, Commands::Export { .. }) => {}
+            "text" => {}
+            "json" if self.supports_json() => {}
+            "json" => anyhow::bail!("JSON output (-f json) is not supported by this command"),
+            other => anyhow::bail!("unknown output format '{other}' (text, json)"),
+        }
 
         let result = match &self.command {
             Commands::Init { name } => self.cmd_init(&base, name.as_deref()),
@@ -921,6 +949,13 @@ impl Cli {
             .into_iter()
             .filter(|id| !graph.refined_downstream(id))
             .collect();
+
+        if self.format == "json" {
+            let mut json = serde_json::to_value(&gaps)?;
+            json["llr_without_tests"] = serde_json::to_value(&llrs_without_tests)?;
+            println!("{}", serde_json::to_string_pretty(&json)?);
+            return Ok(());
+        }
 
         println!("Traceability Gaps");
         println!("═════════════════");

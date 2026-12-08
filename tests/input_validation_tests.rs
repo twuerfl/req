@@ -520,3 +520,33 @@ fn yaml_special_values_are_quoted() {
     assert_eq!(get("LLR-0007").title, "a\u{7f}b\u{85}c");
     assert_eq!(get("LLR-0008").parents(), ["true"]);
 }
+
+/// TC-0053-10 — MCP `req_publish` refuses a `.req/bundle` that is a symbolic
+/// link out of the project (follow-up review 2, R2; Unix).
+// VERIFIES: LLR-0049
+#[cfg(unix)]
+#[test]
+fn mcp_publish_refuses_a_linked_bundle_directory() {
+    let tmp = TempDir::new().unwrap();
+    let p = project(&tmp, "p", "P");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let _ = fs::remove_dir_all(p.join(".req/bundle"));
+    std::os::unix::fs::symlink(&outside, p.join(".req/bundle")).unwrap();
+    let server = ReqServer::new(engine(&p));
+    for output in [Some("pwn".to_string()), None] {
+        let err = server
+            .req_publish(Parameters(PublishInput {
+                output,
+                evidence: Vec::new(),
+                allow_dirty: true,
+            }))
+            .unwrap_err();
+        assert!(
+            err.message.contains("outside the project"),
+            "{}",
+            err.message
+        );
+    }
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
