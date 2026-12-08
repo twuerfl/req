@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # dry run: build and package, no release
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.97.0"
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }}, ${{ matrix.variant }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x86_64, variant: standard }
+          - { os: ubuntu-24.04, platform: linux-x86_64, variant: full }
+          - { os: windows-latest, platform: windows-x86_64, variant: standard }
+          - { os: windows-latest, platform: windows-x86_64, variant: full }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      # full on Linux: the system Python of Ubuntu 24.04 (prefix /usr), so
+      # the binary finds the standard library on user machines.
+      - if: matrix.variant == 'full' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-dev
+          echo "PYO3_PYTHON=/usr/bin/python3" >> "$GITHUB_ENV"
+      # full on Windows: python.org layout, found through python313.dll.
+      - if: matrix.variant == 'full' && runner.os == 'Windows'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - if: matrix.variant == 'full' && runner.os == 'Windows'
+        run: echo "PYO3_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+
+      - name: build
+        run: |
+          if [ "${{ matrix.variant }}" = full ]; then
+            cargo build --release -p req_cli --features reqif,req_engine/git
+            cargo build --release -p req_mcp --features req_engine/git
+          else
+            cargo build --release -p req_cli -p req_mcp
+          fi
+
+      - name: package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="req-${version}-${{ matrix.platform }}"
+          [ "${{ matrix.variant }}" = full ] && name="${name}-full"
+          mkdir -p "dist/$name"
+          ext=""; [ "${{ runner.os }}" = Windows ] && ext=".exe"
+          cp "target/release/req$ext" "target/release/req-mcp-server$ext" "dist/$name/"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          cd dist
+          if [ "${{ runner.os }}" = Windows ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            tar czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-${{ matrix.variant }}
+          path: dist/*
+
+  release:
+    name: publish pre-release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums and release notes
+        run: |
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS && cd ..
+          version="${GITHUB_REF_NAME#v}"
+          # the tag must match the version in Cargo.toml
+          test "$version" = "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          # the section of this version from CHANGELOG.md
+          awk -v v="## $version" 'index($0, v) == 1 {on=1; next} /^## / && on {exit} on' \
+            CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --prerelease --title "req ${GITHUB_REF_NAME#v} (pre-release)" \
+            --notes-file notes.md
