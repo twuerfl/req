@@ -101,5 +101,6 @@ inside source files** under `src/` or any sub-crate `src/`.
 
 ## See also
 
+- `docs/` — user documentation (concepts, commands, multi-repo, CI, AI assistants).
 - `CONTEXT.md` — full project description, architecture, and technology stack.
 - `SKILL.md` — project-specific slash commands.

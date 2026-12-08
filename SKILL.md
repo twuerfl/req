@@ -62,92 +62,17 @@ void my_function() { }
 - `VERIFIES: <ID>` - Test verification reference
 - IDs: `HLR-XXXX`, `LLR-XXXX`, `TST-XXXX`
 
-## CLI Commands
+## Commands and MCP Tools
 
-### Project Setup
-```bash
-req init                    # Initialize project structure
-req import <file> -f markdown  # Import requirements from file
-```
+The current reference lives in `docs/`, not here:
 
-### Requirement Management
-```bash
-req new hlr "Title"         # Create new HLR
-req new llr "Title" --parent HLR-0001  # Create LLR with parent
-req list                    # List all requirements
-req list --type llr         # List only LLRs
-```
-
-### Code Scanning
-```bash
-req scan                    # Scan default source dirs
-req scan --source src/      # Scan specific directory
-req scan --clear            # Clear existing refs first
-```
-
-### Traceability Analysis
-```bash
-req coverage                # Show coverage statistics
-req gaps                    # Show traceability gaps
-req trace LLR-0001          # Show trace tree for requirement
-req impact HLR-0001         # Impact analysis
-req check                   # Validate all links
-req check --strict          # Exit with error on warnings
-```
-
-### Export/Import
-```bash
-req export --format json    # Export as JSON
-req export --format ai-context  # AI-ready export
-req export --id LLR-0001    # Export specific requirement
-req import <file> -f json   # Import from JSON
-```
-
-## MCP Server (`req-mcp-server`)
-
-The `req-mcp-server` binary implements the [Model Context Protocol](https://modelcontextprotocol.io), letting AI assistants query the requirements database directly without CLI calls or file exports.
-
-### Starting the server
-
-```bash
-# Run from the project root (requires an initialized .req/ directory)
-req-mcp-server
-```
-
-### MCP Tools
-
-| Tool | Description |
-|------|-------------|
-| `req_scan` | Scan source code for REQ tags; accepts `{ "clear": bool }` |
-| `req_coverage` | Return HLR→LLR, LLR implementation and test coverage percentages |
-| `req_gaps` | Return all traceability gaps |
-| `req_check` | Validate all links; return errors and warnings |
-| `req_trace` | Trace tree for one requirement; accepts `{ "id": "LLR-XXXX" }` |
-| `req_impact` | Impact analysis; accepts `{ "id": "LLR-XXXX" }` |
-| `req_list` | List requirements; accepts `{ "type": "hlr\|llr\|tst", "status": "..." }` |
-| `req_export` | Export all requirements; accepts `{ "format": "json\|ai-context" }` |
-
-### MCP Resources
-
-| URI | Content |
-|-----|---------|
-| `req://coverage` | Coverage statistics (JSON) |
-| `req://gaps` | Traceability gaps (JSON) |
-| `req://requirements/{type}` | All requirements of a type (JSON array) |
-| `req://requirements/{type}/{id}` | Single requirement (JSON object) |
-
-### Integration (Claude Desktop example)
-
-```json
-{
-  "mcpServers": {
-    "req": {
-      "command": "req-mcp-server",
-      "cwd": "/path/to/your/project"
-    }
-  }
-}
-```
+- CLI commands, global options and adapters: [docs/commands.md](docs/commands.md)
+- MCP server, its tools and what an AI assistant may decide:
+  [docs/ai-assistants.md](docs/ai-assistants.md)
+- Requirement format, kinds, namespaces, suspect links:
+  [docs/concepts.md](docs/concepts.md)
+- Upstream baselines, trace bundles, downstream collection, approvals:
+  [docs/multi-repo.md](docs/multi-repo.md)
 
 ---
 
