@@ -61,11 +61,13 @@ ID- und Namespace-Prüfung, Lock-Prüfung gegen `..`, `.`, `\`, `:` und absolute
 ## Entscheidungen
 
 - LLR-0033 wird auf `deprecated` gesetzt und die falschen Tags werden entfernt, statt das Überspringen umzusetzen.
+- TST-0040 (Tests zu LLR-0033) wird ebenfalls auf `deprecated` gesetzt; die Tests bleiben ohne Tags als Regressionstests.
+- Befund #8, Teil `tool_version`: `migrate` stempelt weiter, wie es das freigegebene LLR-0013 verlangt (Entscheidung vom 2026-12-08).
 - `req_remove` bleibt über MCP für Entwürfe erhalten. Löschen und neu Importieren innerhalb eines Pull Requests erscheint im Entscheidungsbericht als `confirmed` (der Bericht vergleicht mit dem Ziel-Branch); damit ist die Hintertür aus #9 sichtbar und wird beim Merge entschieden. Dafür gibt es einen eigenen Test (TC-0051-09).
 
 ## Behebung
 
 | PR | Befunde |
 |---|---|
-| A | 7, 22, 2/B3, 9, B1, B16 |
-| B | 8, 18, B2, B4–B15 |
+| [#31](https://github.com/twuerfl/req/pull/31) | 7, 22, 2/B3, 9, B1, B16 |
+| B | 8, 18, B2, B4–B15; außerdem zählen `deprecated`/`rejected` Requirements nicht mehr als Lücke |
