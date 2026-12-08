@@ -33,6 +33,11 @@ Requirements are treated as code: versioned, diffable, and mergeable.
 
 ## Installation
 
+Pre-built binaries for Linux and Windows (x86_64) are attached to the
+[releases](https://github.com/twuerfl/req/releases); see the
+[changelog](CHANGELOG.md) for the variants and what the `full` variant needs.
+To build from source:
+
 ```bash
 # Build from source (requires Rust)
 git clone https://github.com/twuerfl/req.git
