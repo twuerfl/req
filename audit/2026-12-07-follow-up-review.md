@@ -70,4 +70,5 @@ ID- und Namespace-Prüfung, Lock-Prüfung gegen `..`, `.`, `\`, `:` und absolute
 | PR | Befunde |
 |---|---|
 | [#31](https://github.com/twuerfl/req/pull/31) | 7, 22, 2/B3, 9, B1, B16 |
-| B | 8, 18, B2, B4–B15; außerdem zählen `deprecated`/`rejected` Requirements nicht mehr als Lücke |
+| [#32](https://github.com/twuerfl/req/pull/32) | 8, 18, B2, B4–B15; außerdem zählen `deprecated`/`rejected` Requirements nicht mehr als Lücke |
+| C | Zweiter Follow-up (2026-12-08): R1 `scan --source` mit relativem `--base` verdoppelte Refs; R2 (Rest von #7) MCP `req_publish` über einen Symlink `.req/bundle` nach außen; `-f json` wurde von vielen Befehlen ignoriert (jetzt JSON oder Fehlermeldung) |

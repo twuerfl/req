@@ -63,8 +63,13 @@ impl ReqEngine {
         let mut cache = Cache::open(&config.cache_path(base), busy_timeout_ms)?;
         cache.set_kinds(kinds);
 
+        // Absolute, so stored source paths do not depend on how the base was
+        // spelled (`-b p` vs. an absolute path; follow-up review 2, R1).
+        let base = crate::bundle::lexical(
+            &std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf()),
+        );
         Ok(Self {
-            base: base.to_path_buf(),
+            base,
             config,
             cache,
         })

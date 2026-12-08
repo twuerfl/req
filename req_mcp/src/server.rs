@@ -356,6 +356,15 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<PublishInput>,
     ) -> Result<CallToolResult, ErrorData> {
+        // `.req/bundle` may be a symbolic link: it must still lead into the
+        // project, also for the default name (follow-up review 2, R2).
+        let base = self.with_engine(|e| Ok(e.base.clone()))?;
+        if !req_engine::bundle::is_within(&base.join(".req").join("bundle"), &base) {
+            return Err(ErrorData::invalid_params(
+                "refused: .req/bundle leads outside the project".to_string(),
+                None,
+            ));
+        }
         // Via MCP a bundle goes to `.req/bundle/<name>.json` only (LLR-0049).
         let output = match input.output.as_deref() {
             None => None,
@@ -370,7 +379,6 @@ impl ReqServer {
                         None,
                     ));
                 }
-                let base = self.with_engine(|e| Ok(e.base.clone()))?;
                 Some(
                     base.join(".req")
                         .join("bundle")
