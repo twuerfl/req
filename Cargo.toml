@@ -8,6 +8,8 @@ description = "Git-native requirement traceability tool for safety-critical syst
 repository = "https://github.com/twuerfl/req"
 keywords = ["requirements", "traceability", "safety", "iso26262", "do-178"]
 categories = ["command-line-utilities", "development-tools"]
+# test harness of the workspace; the tool is published as `req-trace`
+publish = false
 
 [workspace]
 members = [
@@ -24,7 +26,7 @@ exclude = [
 [dependencies]
 # Needed so the `git` / `reqif` features below can forward to the members.
 req_engine = { path = "req_engine" }
-req_cli = { path = "req_cli" }
+req_cli = { package = "req-trace", path = "req_cli" }
 
 [features]
 reqif = ["req_engine/reqif", "req_cli/reqif"]
@@ -34,7 +36,7 @@ git = ["req_engine/git"]
 tempfile = "3"
 req_engine = { path = "req_engine" }
 req_lib = { path = "req_lib" }
-req_cli = { path = "req_cli" }
+req_cli = { package = "req-trace", path = "req_cli" }
 req_mcp = { path = "req_mcp" }
 req_host = { path = "req_host" }
 rmcp = { version = "1.2", features = ["server", "macros"] }

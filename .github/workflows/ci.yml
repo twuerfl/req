@@ -83,7 +83,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p req_cli
+      - run: cargo build --release -p req-trace
       - name: req scan / check / coverage
         run: |
           export PATH="$GITHUB_WORKSPACE/target/release:$PATH"

@@ -50,10 +50,10 @@ jobs:
       - name: build
         run: |
           if [ "${{ matrix.variant }}" = full ]; then
-            cargo build --release -p req_cli --features reqif,req_engine/git
+            cargo build --release -p req-trace --features reqif,req_engine/git
             cargo build --release -p req_mcp --features req_engine/git
           else
-            cargo build --release -p req_cli -p req_mcp
+            cargo build --release -p req-trace -p req_mcp
           fi
 
       - name: package

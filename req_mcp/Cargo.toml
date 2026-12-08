@@ -2,6 +2,9 @@
 name = "req_mcp"
 version = "0.1.0"
 edition = "2024"
+description = "MCP server for req, the git-native requirement traceability tool"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/twuerfl/req"
 
 [[bin]]
 name = "req-mcp-server"
@@ -9,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Engine — all business logic
-req_engine = { path = "../req_engine" }
+req_engine = { path = "../req_engine", version = "0.1.0" }
 
 # MCP server runtime (official Rust SDK for Model Context Protocol)
 rmcp = { version = "1.2", features = ["server", "macros"] }

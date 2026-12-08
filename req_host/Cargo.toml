@@ -3,9 +3,10 @@ name = "req_host"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/twuerfl/req"
 description = "Git host adapters (GitHub, GitLab) for req approval evidence — outside the qualified core"
 
 [dependencies]
 # Types and local evaluation only; network access happens through `gh` / `glab`.
-req_engine = { path = "../req_engine" }
+req_engine = { path = "../req_engine", version = "0.1.0" }
 serde_json = "1"

@@ -36,6 +36,13 @@ Requirements are treated as code: versioned, diffable, and mergeable.
 Pre-built binaries for Linux and Windows (x86_64) are attached to the
 [releases](https://github.com/twuerfl/req/releases); see the
 [changelog](CHANGELOG.md) for the variants and what the `full` variant needs.
+From [crates.io](https://crates.io/crates/req-trace) (builds `req` and needs Rust):
+
+```bash
+cargo install req-trace                 # req
+cargo install req_mcp                   # req-mcp-server
+```
+
 To build from source:
 
 ```bash
