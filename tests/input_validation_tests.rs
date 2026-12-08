@@ -496,3 +496,27 @@ fn symlinked_and_git_paths_are_refused() {
     );
     assert!(!p.join("requirements/hlr/HLR-0099.md").exists());
 }
+
+/// TC-0053-09 — YAML special words and DEL survive a write: `null` stays a
+/// parent, a title with DEL stays readable (follow-up review B10).
+// VERIFIES: LLR-0049
+#[test]
+fn yaml_special_values_are_quoted() {
+    let tmp = TempDir::new().unwrap();
+    let p = project(&tmp, "p", "P");
+    let json = r#"[{"id":"LLR-0007","type":"llr","title":"a\u007fb\u0085c","status":"draft","text":"","parent":"null"},
+                   {"id":"LLR-0008","type":"llr","title":"t","status":"draft","text":"","parent":"true"}]"#;
+    import_json(&p, json).unwrap();
+    // Read back from the files: a scan parses them again.
+    let e = engine(&p);
+    e.scan(None, false).unwrap();
+    let get = |id: &str| {
+        e.cache()
+            .get_requirement(id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{id} unreadable"))
+    };
+    assert_eq!(get("LLR-0007").parents(), ["null"]);
+    assert_eq!(get("LLR-0007").title, "a\u{7f}b\u{85}c");
+    assert_eq!(get("LLR-0008").parents(), ["true"]);
+}

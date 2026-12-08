@@ -121,10 +121,13 @@ fn array(v: Value, what: &str) -> Result<Vec<Value>, String> {
 }
 
 /// The merged request among `requests` for `commit`: the one whose merge or
-/// squash commit it is; otherwise a merged one that contains the commit
-/// (checked with `contains`, e.g. after a rebase merge). A merged request
-/// that does not contain the commit is never taken (code review 2026-12-07,
-/// finding 20).
+/// squash commit it is; otherwise a merged one whose commits contain it. A
+/// merged request that does not contain the commit is never taken (code
+/// review 2026-12-07, finding 20).
+///
+/// A rebase merge of several commits creates new commits on the target
+/// branch that are not in the request's own commit list; they are then
+/// reported as unreviewed. This errs on the safe side (follow-up review B15).
 fn pick_merged(
     requests: Vec<Value>,
     commit: &str,

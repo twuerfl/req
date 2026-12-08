@@ -193,22 +193,25 @@ impl ReqIfAdapter {
     #[cfg(feature = "reqif")]
     // REQ: LLR-0009
     // REQ: LLR-0040
-    fn items_to_requirements(&self, items: Vec<ReqIfItem>) -> Vec<Requirement> {
+    fn items_to_requirements(&self, items: Vec<ReqIfItem>) -> Result<Vec<Requirement>> {
         // Parent relations reference SPEC-OBJECT identifiers; resolve them to
-        // requirement IDs once all objects are known.
-        let ids_by_identifier: HashMap<&str, String> = items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let id = item
-                    .attributes
-                    .get(&self.mapping.id_attribute)
-                    .filter(|v| !v.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| format!("REQ-{}", i + 1));
-                (item.identifier.as_str(), id)
-            })
-            .collect();
+        // requirement IDs once all objects are known. An object without an
+        // ID is an error, not a made-up `REQ-<n>` (follow-up review B14).
+        let mut ids_by_identifier: HashMap<&str, String> = HashMap::new();
+        for item in &items {
+            let id = item
+                .attributes
+                .get(&self.mapping.id_attribute)
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .ok_or_else(|| {
+                    Error::Parse(format!(
+                        "ReqIF object '{}' has no '{}' value",
+                        item.identifier, self.mapping.id_attribute
+                    ))
+                })?;
+            ids_by_identifier.insert(item.identifier.as_str(), id);
+        }
 
         let mut requirements = Vec::with_capacity(items.len());
         for item in &items {
@@ -250,7 +253,7 @@ impl ReqIfAdapter {
             req.aliases.push(item.identifier.clone());
             requirements.push(req);
         }
-        requirements
+        Ok(requirements)
     }
 
     /// Convert requirements into plain ReqIF spec objects using the mapping.
@@ -356,7 +359,7 @@ impl ReqIfAdapter {
         })
         .map_err(|e| Error::Parse(format!("ReqIF import failed: {e}")))?;
 
-        Ok(self.items_to_requirements(items))
+        self.items_to_requirements(items)
     }
 
     #[cfg(feature = "reqif")]

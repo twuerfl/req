@@ -177,7 +177,7 @@ fn tags_on_unknown_ids_are_reported() {
     assert!(
         errors(&base)
             .iter()
-            .any(|m| m == "Code references undefined requirement 'LLR-9999'"),
+            .any(|m| m == "Code references undefined requirement 'LLR-9999' at src/x.rs:2"),
         "{:?}",
         errors(&base)
     );
@@ -241,4 +241,94 @@ fn failed_commit_is_rolled_back() {
     e.scan(None, false).unwrap();
     assert_eq!(e.coverage().unwrap().llr_implemented, 1);
     assert!(engine(&base).scan(None, false).is_ok());
+}
+
+/// TC-0054-07 — deprecated and rejected requirements need no refinement,
+/// code or tests: they are no gaps and are not counted.
+// VERIFIES: LLR-0050
+#[test]
+fn deprecated_requirements_need_no_implementation() {
+    let (_t, base) = project();
+    implement(&base);
+    let e = engine(&base);
+    e.create_requirement(
+        RequirementType::Llr,
+        "Retired",
+        Some("HLR-0001"),
+        RequirementStatus::Deprecated,
+    )
+    .unwrap();
+    e.create_requirement(
+        RequirementType::Hlr,
+        "Refused",
+        None,
+        RequirementStatus::Rejected,
+    )
+    .unwrap();
+    e.scan(None, false).unwrap();
+    let gaps = e.gaps().unwrap();
+    assert!(gaps.llr_without_code.is_empty(), "{gaps:?}");
+    assert!(gaps.hlr_without_llr.is_empty(), "{gaps:?}");
+    let c = e.coverage().unwrap();
+    assert_eq!(
+        (c.hlr_total, c.llr_total, c.llr_implemented, c.llr_tested),
+        (1, 1, 1, 1)
+    );
+    assert!(e.cache().get_llrs_without_tests().unwrap().is_empty());
+    let (ok, out) = run(&base, &["--strict", "check"]);
+    assert!(ok, "{out}");
+}
+
+/// TC-0054-08 — `scan --source <dir>` replaces only the references found
+/// below that directory (follow-up review B6).
+// VERIFIES: LLR-0050
+#[test]
+fn scan_of_one_directory_keeps_the_others() {
+    let (_t, base) = project();
+    implement(&base);
+    let e = engine(&base);
+    e.create_requirement(
+        RequirementType::Llr,
+        "Other",
+        Some("HLR-0001"),
+        RequirementStatus::Approved,
+    )
+    .unwrap();
+    fs::create_dir_all(base.join("other")).unwrap();
+    fs::write(
+        base.join("other/b.rs"),
+        "// REQ\u{3a} LLR-0002\nfn b() {}\n",
+    )
+    .unwrap();
+    e.scan(None, false).unwrap();
+    assert_eq!(e.coverage().unwrap().llr_implemented, 1);
+    e.scan(Some(&base.join("other")), false).unwrap();
+    assert_eq!(e.coverage().unwrap().llr_implemented, 2);
+    // Rescanning the same directory under another spelling does not
+    // duplicate its references.
+    let before = e.cache().get_all_code_refs().unwrap().len();
+    e.scan(Some(&base.join("src/../other")), false).unwrap();
+    assert_eq!(e.cache().get_all_code_refs().unwrap().len(), before);
+    // A full scan follows the configuration again.
+    e.scan(None, false).unwrap();
+    assert_eq!(e.coverage().unwrap().llr_implemented, 1);
+}
+
+/// TC-0054-09 — parallel `req check` runs wait for each other instead of
+/// failing on the lock (follow-up review B7).
+// VERIFIES: LLR-0050
+#[test]
+fn parallel_checks_wait_for_the_lock() {
+    let (_t, base) = project();
+    implement(&base);
+    let runs: Vec<_> = (0..6)
+        .map(|_| {
+            let base = base.clone();
+            std::thread::spawn(move || run(&base, &["check"]))
+        })
+        .collect();
+    for r in runs {
+        let (_, out) = r.join().unwrap();
+        assert!(!out.to_lowercase().contains("locked"), "{out}");
+    }
 }

@@ -293,7 +293,13 @@ impl TraceGraph {
                 continue; // external: context only (LLR-0044)
             }
             let def = req.req_type.def();
-            if def.expects_children() && !self.children.contains_key(id) {
+            // Deprecated and rejected requirements need no refinement or code
+            // (LLR-0050); their links are still checked.
+            let active = !matches!(
+                req.status,
+                RequirementStatus::Deprecated | RequirementStatus::Rejected
+            );
+            if active && def.expects_children() && !self.children.contains_key(id) {
                 gaps.hlr_without_llr.push(id.clone());
             }
             // Built-in kinds check parents only where they always did (LLR);
@@ -321,7 +327,8 @@ impl TraceGraph {
                     gaps.parent_kind_mismatch.push(id.clone());
                 }
             }
-            if def.expects_code()
+            if active
+                && def.expects_code()
                 && !self.code_refs.contains_key(id)
                 && !self.refined_downstream(id)
             {

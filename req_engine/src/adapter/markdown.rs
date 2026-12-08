@@ -67,21 +67,46 @@ impl ParentField {
 }
 
 /// A frontmatter scalar: written plain when it is an ID-like token, otherwise
-/// as a quoted string, so no value can add or change keys (LLR-0049).
+/// as a quoted string, so no value can add or change keys (LLR-0049). Plain
+/// tokens start with a letter and are none of YAML's special words (`null`,
+/// `true`, `no`, …), which a reader would not take as text (follow-up B10).
 // REQ: LLR-0049
 fn yaml_token(s: &str) -> String {
-    let plain = s
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    const SPECIAL: [&str; 10] = [
+        "null", "true", "false", "yes", "no", "on", "off", "y", "n", "~",
+    ];
+    let plain = s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
-        && !s.ends_with(':');
-    if plain {
+        && !s.ends_with(':')
+        && !SPECIAL.contains(&s.to_ascii_lowercase().as_str());
+    if plain { s.to_string() } else { yaml_quoted(s) }
+}
+
+/// A parent hash: plain when it consists of hex digits (read back as text,
+/// the field is a string), otherwise quoted like any other value.
+fn yaml_hash(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()) {
         s.to_string()
     } else {
-        serde_json::to_string(s).expect("strings serialise")
+        yaml_quoted(s)
     }
+}
+
+/// A double-quoted YAML string. JSON quoting plus escapes for the characters
+/// YAML does not allow unescaped (DEL and C1 controls), which would make the
+/// file unreadable (follow-up B10).
+fn yaml_quoted(s: &str) -> String {
+    let json = serde_json::to_string(s).expect("strings serialise");
+    if !json.chars().any(|c| ('\u{7f}'..='\u{9f}').contains(&c)) {
+        return json;
+    }
+    json.chars()
+        .map(|c| match c {
+            '\u{7f}'..='\u{9f}' => format!("\\u{:04X}", c as u32),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 /// The `parent:` frontmatter line: `parent: X` for one parent (unchanged
@@ -107,7 +132,7 @@ fn parent_hashes_lines(req: &Requirement) -> Vec<String> {
     lines.extend(
         req.parent_hashes
             .iter()
-            .map(|(parent, hash)| format!("  {}: {}", yaml_token(parent), yaml_token(hash))),
+            .map(|(parent, hash)| format!("  {}: {}", yaml_token(parent), yaml_hash(hash))),
     );
     lines
 }
@@ -310,6 +335,26 @@ impl MarkdownAdapter {
         Ok(req)
     }
 
+    /// Unknown frontmatter fields whose value is a list or a mapping: they
+    /// are kept as text attributes, so rewriting the file would change their
+    /// type (follow-up review, finding 8).
+    pub fn nested_unknown_fields(&self, content: &str) -> Result<Vec<String>> {
+        let (frontmatter, _) = self.extract_frontmatter(content)?;
+        Ok(frontmatter
+            .extra
+            .into_iter()
+            .filter(|(_, v)| {
+                matches!(
+                    v,
+                    serde_yaml::Value::Sequence(_)
+                        | serde_yaml::Value::Mapping(_)
+                        | serde_yaml::Value::Tagged(_)
+                )
+            })
+            .map(|(k, _)| k)
+            .collect())
+    }
+
     fn extract_frontmatter<'a>(&self, content: &'a str) -> Result<(Frontmatter, &'a str)> {
         if !content.starts_with("---\n") && !content.starts_with("---\r\n") {
             return Err(Error::Parse("No YAML frontmatter found".to_string()));
@@ -387,7 +432,7 @@ impl MarkdownAdapter {
         writeln!(w, "---")?;
         writeln!(w, "id: {}", yaml_token(&req.id))?;
         writeln!(w, "type: {}", req.req_type.as_str())?;
-        writeln!(w, "title: {}", serde_json::to_string(&req.title).unwrap())?;
+        writeln!(w, "title: {}", yaml_quoted(&req.title))?;
         writeln!(w, "status: {}", req.status.as_str())?;
         writeln!(w, "tool_version: {}", env!("CARGO_PKG_VERSION"))?;
         if let Some(line) = parent_line(req) {
@@ -407,12 +452,7 @@ impl MarkdownAdapter {
             let mut attrs: Vec<_> = req.attributes.iter().collect();
             attrs.sort_by_key(|(k, _)| k.as_str());
             for (key, value) in attrs {
-                writeln!(
-                    w,
-                    "  {}: {}",
-                    yaml_token(key),
-                    serde_json::to_string(value).unwrap()
-                )?;
+                writeln!(w, "  {}: {}", yaml_token(key), yaml_quoted(value))?;
             }
         }
         writeln!(w, "---")?;

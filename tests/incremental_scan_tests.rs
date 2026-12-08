@@ -1,5 +1,4 @@
 //! Integration tests for hash-based incremental scan.
-// VERIFIES: LLR-0033
 
 use req_engine::{ReqEngine, Requirement, RequirementType};
 use std::fs;
@@ -31,7 +30,6 @@ fn seed_req(engine: &ReqEngine, id: &str) {
 }
 
 /// TC-0040-01: hash stored in file_hashes after first scan
-// VERIFIES: LLR-0033
 #[test]
 fn test_hash_stored_after_first_scan() {
     let tmp = TempDir::new().unwrap();
@@ -52,7 +50,6 @@ fn test_hash_stored_after_first_scan() {
 }
 
 /// TC-0040-02: unchanged file is skipped on second scan — hash and ref count unchanged
-// VERIFIES: LLR-0033
 #[test]
 fn test_unchanged_file_skipped_on_second_scan() {
     let tmp = TempDir::new().unwrap();
@@ -84,7 +81,6 @@ fn test_unchanged_file_skipped_on_second_scan() {
 }
 
 /// TC-0040-03: modified file is re-parsed and hash updated
-// VERIFIES: LLR-0033
 #[test]
 fn test_modified_file_reparsed_and_hash_updated() {
     let tmp = TempDir::new().unwrap();
@@ -116,7 +112,6 @@ fn test_modified_file_reparsed_and_hash_updated() {
 }
 
 /// TC-0040-04: scan with clear=true forces full re-scan, hashes repopulated
-// VERIFIES: LLR-0033
 #[test]
 fn test_clear_forces_full_rescan() {
     let tmp = TempDir::new().unwrap();
@@ -139,7 +134,6 @@ fn test_clear_forces_full_rescan() {
 }
 
 /// TC-0040-05: incremental scan produces same ref count as clear scan
-// VERIFIES: LLR-0033
 #[test]
 fn test_incremental_matches_clear_scan() {
     let tmp = TempDir::new().unwrap();

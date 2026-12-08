@@ -26,7 +26,15 @@ pub fn analyse_code_ref(
         return Ok(vec![]);
     }
 
-    let content = std::fs::read_to_string(path).map_err(Error::Io)?;
+    // Lossy, like the scanner, and with the file name on error (follow-up
+    // review B8).
+    let bytes = std::fs::read(path).map_err(|e| {
+        Error::Io(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", path.display()),
+        ))
+    })?;
+    let content = String::from_utf8_lossy(&bytes);
     let all_lines: Vec<&str> = content.lines().collect();
 
     let start = line.saturating_sub(1); // convert to 0-based

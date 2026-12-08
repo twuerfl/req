@@ -92,9 +92,12 @@ pub enum Commands {
 
     /// Scan source code for requirement tags
     Scan {
+        /// Scan only this directory: its references are replaced, those of
+        /// other directories are kept
         #[arg(short, long)]
         source: Option<PathBuf>,
-        /// Clear existing code references before scan
+        /// Kept for compatibility: every scan rebuilds the references of the
+        /// scanned directories
         #[arg(long)]
         clear: bool,
     },
@@ -992,8 +995,12 @@ impl Cli {
         // Tags on unknown IDs (LLR-0050).
         if !gaps.code_refs_undefined.is_empty() {
             println!("Code tags on undefined requirements:");
+            let places = engine.undefined_ref_places()?;
             for id in &gaps.code_refs_undefined {
-                println!("  - {}", id);
+                match places.get(id) {
+                    Some(at) => println!("  - {} ({})", id, at.join(", ")),
+                    None => println!("  - {}", id),
+                }
             }
             println!();
         }
@@ -1148,7 +1155,9 @@ impl Cli {
         if fail_on.contains(&FailOn::ApprovalWithCode) && diff_ref.is_none() {
             anyhow::bail!("--fail-on approval-with-code requires --diff <GIT_REF>");
         }
-        let engine = ReqEngine::open_with_wait(base, self.wait)?;
+        // `check` scans first, so it needs a write lock; it waits at least
+        // 30 s for a parallel check instead of failing (follow-up B7).
+        let engine = ReqEngine::open_with_wait(base, self.wait.max(30))?;
         // Check the repository, not a possibly stale cache (LLR-0050).
         engine.scan(None, false)?;
         let issues = engine.validate()?;
@@ -1304,16 +1313,9 @@ impl Cli {
         };
 
         let adapter = ReqIfAdapter::with_mapping(reqif_mapping).with_kinds(engine.kinds().clone());
-        let mut requirements = adapter.read(input)?;
-
-        if let Some(p) = provenance {
-            for req in &mut requirements {
-                req.attributes
-                    .insert("provenance".to_string(), p.to_string());
-            }
-        }
-
-        engine.store_requirements(&requirements)?;
+        // Through the engine's import, so the source is recorded and later
+        // changes to it are reported as stale (follow-up review B14).
+        let requirements = engine.import_read(adapter.read(input)?, input, provenance)?;
 
         println!(
             "{} Imported {} requirements from ReqIF",
@@ -1579,9 +1581,18 @@ impl Cli {
                 let result = engine.audit_independence(id.as_deref())?;
                 if self.format == "json" {
                     println!("{}", serde_json::to_string_pretty(&result)?);
-                    return Ok(());
+                } else {
+                    output::print_independence_result(&result);
                 }
-                output::print_independence_result(&result);
+                // With --strict a violation or a skipped check (no `git`
+                // feature) fails (follow-up review B13).
+                if self.strict && (!result.violations.is_empty() || !result.warnings.is_empty()) {
+                    anyhow::bail!(
+                        "independence audit: {} violation(s), {} warning(s)",
+                        result.violations.len(),
+                        result.warnings.len()
+                    );
+                }
             }
         }
 
@@ -1610,7 +1621,12 @@ impl Cli {
         println!();
 
         for v in &violations {
-            println!("{} {}: {} ({})", "✗".red(), v.req_id, v.reason, v.file);
+            let id = if v.req_id.is_empty() {
+                "?"
+            } else {
+                v.req_id.as_str()
+            };
+            println!("{} {}: {} ({})", "✗".red(), id, v.reason, v.file);
         }
 
         println!();
@@ -1630,6 +1646,9 @@ impl Cli {
 
         if self.format == "json" {
             println!("{}", serde_json::to_string_pretty(&result)?);
+            if !result.errors.is_empty() {
+                anyhow::bail!("migrate: {} file(s) not migrated", result.errors.len());
+            }
             return Ok(());
         }
 
@@ -1667,8 +1686,10 @@ impl Cli {
             }
         );
 
-        if !result.errors.is_empty() && self.strict {
-            std::process::exit(1);
+        // Files that were not migrated are a failure, not only with --strict
+        // (follow-up review, finding 8).
+        if !result.errors.is_empty() {
+            anyhow::bail!("migrate: {} file(s) not migrated", result.errors.len());
         }
 
         Ok(())
