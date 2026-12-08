@@ -190,7 +190,7 @@ default_adapter = "markdown"
 3. Draft TST spec    →  requirements/tst/TST-XXXX.md   (parent: LLR-XXXX)
 4. Implement code    →  tag with // REQ: LLR-XXXX
 5. Implement tests   →  matching the TST definition
-6. Verify coverage   →  cargo run -p req_cli -- scan && cargo run -p req_cli -- coverage
+6. Verify coverage   →  cargo run -p req-trace -- scan && cargo run -p req-trace -- coverage
 ```
 
 No LLR before HLR. No TST before LLR. No code before TST. No tests before code. No coverage check before tests.
