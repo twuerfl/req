@@ -83,7 +83,7 @@ cargo install --path req_mcp      # req-mcp-server
 
 ### Workspace Structure
 
-The repository is a Cargo workspace with four crates (HLR-0013):
+The repository is a Cargo workspace with five crates (HLR-0013):
 
 ```
 req_lib/src/          # QUALIFIED kernel — pure types, no I/O, #![forbid(unsafe_code)]
@@ -96,11 +96,18 @@ req_engine/src/       # QUALIFIED business logic — all engine operations
 ├── cache.rs          # SQLite cache layer
 ├── scanner.rs        # Code tag scanner
 ├── trace.rs          # Traceability graph, gap detection, impact analysis
+├── suspect.rs        # Content hashes and suspect links
 ├── parser.rs         # Requirement file parser
 ├── config.rs         # Configuration management
 ├── error.rs          # Error types
 ├── ai_import.rs      # AI suggestion import
 ├── provenance.rs     # Provenance tracking
+├── diff.rs           # check --diff and the decision report (read-only git)
+├── upstream.rs       # req pull, upstream.lock
+├── bundle.rs         # req publish (trace bundles)
+├── downstream.rs     # req collect, downstream.lock
+├── approvals.rs      # approval evidence (evaluation; data from req_host)
+├── audit/            # triviality, criteria, mutation, coverage_map, independence
 └── adapter/
     ├── mod.rs        # RequirementAdapter trait
     ├── markdown.rs   # Markdown adapter
@@ -119,11 +126,14 @@ req_mcp/src/          # NOT qualified — MCP server (LLR-0025)
 ├── lib.rs            # Library target (enables integration tests)
 ├── server.rs         # ReqServer, #[tool_router] tools, ServerHandler resources
 └── error.rs          # engine_err: req_engine::Error → rmcp ErrorData
+
+req_host/src/         # NOT qualified — Git host adapters (LLR-0047)
+└── lib.rs            # approvals via `gh api` / `glab api`; the only network access
 ```
 
-**Qualification boundary:** `req_lib` + `req_engine` are the qualified components under ISO 26262 / DO-178C tool qualification. `req_cli` and `req_mcp` are explicitly outside this scope.
+**Qualification boundary:** `req_lib` + `req_engine` are the qualified components under ISO 26262 / DO-178C tool qualification. `req_cli`, `req_mcp` and `req_host` are explicitly outside this scope.
 
-**Dependency direction:** `req_cli` → `req_engine` → `req_lib`. `req_mcp` → `req_engine` → `req_lib`. No reverse dependencies.
+**Dependency direction:** `req_cli` → `req_engine` → `req_lib`. `req_mcp` → `req_engine` → `req_lib`. `req_cli` → `req_host` → `req_engine`. No reverse dependencies.
 
 ### Design Patterns
 
@@ -257,13 +267,13 @@ pub enum Error {
 ## Performance Considerations
 
 - SQLite cache enables fast queries
-- File hashing for incremental scans
+- Every scan rebuilds the code references in one transaction (LLR-0050); incremental scanning (LLR-0033) is deprecated
 - Parallel scanning possible (not yet implemented)
 - Target: 10k requirements, 100k code refs
 
 ## Security Considerations
 
-- No network access required
-- No external API calls
+- The qualified core (`req_lib`, `req_engine`) never accesses the network
+- Only `req_host` calls the Git host, through `gh api` / `glab api` (`req approvals`, `req publish --approvals`)
 - All data stored locally
 - Suitable for air-gapped environments
