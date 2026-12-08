@@ -6,6 +6,11 @@ Polarion) and modern developer workflows (Git, CI, AI coding assistants).
 
 Requirements are treated as code: versioned, diffable, and mergeable.
 
+![req demo: a requirement changes, its child becomes suspect, a person confirms, the pull request shows the decisions](demo/demo.gif)
+
+The demo is scripted in [`demo/demo.sh`](demo/demo.sh); run it yourself with
+`bash demo/demo.sh` (needs `req` and `git`).
+
 ---
 
 ## Key Features
