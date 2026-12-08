@@ -286,7 +286,10 @@ impl ReqServer {
         description = "Get coverage statistics: HLR→LLR coverage, LLR implementation and test coverage percentages"
     )]
     pub fn req_coverage(&self) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| e.coverage())?;
+        let result = self.with_engine(|e| {
+            e.scan(None, false)?;
+            e.coverage()
+        })?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))
@@ -297,7 +300,10 @@ impl ReqServer {
         description = "Find all traceability gaps: HLRs without LLRs, LLRs without code refs, undefined IDs, import staleness, etc."
     )]
     pub fn req_gaps(&self) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| e.gaps_full())?;
+        let result = self.with_engine(|e| {
+            e.scan(None, false)?;
+            e.gaps_full()
+        })?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))
@@ -429,7 +435,10 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<IdInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| e.trace_tree(&input.id))?;
+        let result = self.with_engine(|e| {
+            e.scan(None, false)?;
+            e.trace_tree(&input.id)
+        })?;
         Ok(CallToolResult::success(vec![Content::text(result)]))
     }
 
@@ -441,7 +450,10 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<IdInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| e.impact(&input.id))?;
+        let result = self.with_engine(|e| {
+            e.scan(None, false)?;
+            e.impact(&input.id)
+        })?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
             &result,
         )?)]))
@@ -456,6 +468,7 @@ impl ReqServer {
         Parameters(input): Parameters<ListInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut reqs = self.with_engine(|e| {
+            e.scan(None, false)?;
             let type_filter = input.r#type.as_deref().and_then(|t| e.kinds().parse(t));
             e.list_requirements(type_filter)
         })?;
@@ -819,11 +832,17 @@ impl ReqServer {
     pub fn dispatch_resource_pub(&self, uri: &str) -> Result<String, ErrorData> {
         match uri {
             "req://coverage" => {
-                let cov = self.with_engine(|e| e.coverage())?;
+                let cov = self.with_engine(|e| {
+                    e.scan(None, false)?;
+                    e.coverage()
+                })?;
                 Self::to_json(&cov)
             }
             "req://gaps" => {
-                let gaps = self.with_engine(|e| e.gaps_full())?;
+                let gaps = self.with_engine(|e| {
+                    e.scan(None, false)?;
+                    e.gaps_full()
+                })?;
                 Self::to_json(&gaps)
             }
             _ if uri.starts_with("req://requirements/") => {
