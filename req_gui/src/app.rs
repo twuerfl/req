@@ -117,8 +117,11 @@ pub struct NewForm {
 
 /// The `req-gui` application state.
 pub struct ReqGuiApp {
-    base: PathBuf,
-    worker: Worker,
+    /// The open project; `None` until one is chosen.
+    base: Option<PathBuf>,
+    worker: Option<Worker>,
+    /// For the workers of projects opened later.
+    ctx: Option<egui::Context>,
     snapshot: Option<std::sync::Arc<Snapshot>>,
     selected: Option<String>,
     trace: Option<(String, String)>,
@@ -157,19 +160,27 @@ impl ReqGuiApp {
         ctx: Option<egui::Context>,
         colours_path: Option<PathBuf>,
     ) -> Self {
+        Self::start(Some(base), ctx, colours_path)
+    }
+
+    /// Start with `base` if it is a req project, otherwise with the last
+    /// opened project, otherwise without a project (a start page offers
+    /// *Open project…*). The colours and the last project are kept next to
+    /// `colours_path` (LLR-0054, LLR-0059).
+    // REQ: LLR-0054
+    pub fn start(
+        base: Option<&Path>,
+        ctx: Option<egui::Context>,
+        colours_path: Option<PathBuf>,
+    ) -> Self {
         let colours = colours_path
             .as_deref()
             .map(Colours::load)
             .unwrap_or_default();
-        let base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
-        let worker = Worker::spawn(&base, move || {
-            if let Some(ctx) = &ctx {
-                ctx.request_repaint();
-            }
-        });
-        Self {
-            base,
-            worker,
+        let mut app = Self {
+            base: None,
+            worker: None,
+            ctx,
             snapshot: None,
             selected: None,
             trace: None,
@@ -189,6 +200,101 @@ impl ReqGuiApp {
             reload_edit: false,
             #[cfg(feature = "reqif")]
             reqif: None,
+        };
+        let given = base.map(Path::to_path_buf);
+        let last = app.last_project();
+        match (given, last) {
+            (Some(b), _) if req_engine::config::is_initialized(&b) => {
+                app.open_project(&b);
+            }
+            (Some(b), last) => {
+                app.error = Some(not_a_project(&b));
+                if let Some(l) = last.filter(|l| req_engine::config::is_initialized(l)) {
+                    app.open_project(&l);
+                    app.error = Some(not_a_project(&b));
+                }
+            }
+            (None, Some(l)) if req_engine::config::is_initialized(&l) => {
+                app.open_project(&l);
+            }
+            _ => {}
+        }
+        app
+    }
+
+    /// Open the project in `dir`: the views start afresh; a folder without
+    /// `.req/` is refused with a message (LLR-0054).
+    // REQ: LLR-0054
+    pub fn open_project(&mut self, dir: &Path) -> bool {
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !req_engine::config::is_initialized(&dir) {
+            self.error = Some(not_a_project(&dir));
+            return false;
+        }
+        let ctx = self.ctx.clone();
+        self.worker = Some(Worker::spawn(&dir, move || {
+            if let Some(ctx) = &ctx {
+                ctx.request_repaint();
+            }
+        }));
+        self.snapshot = None;
+        self.selected = None;
+        self.trace = None;
+        self.pending = None;
+        self.report = None;
+        self.edit = None;
+        self.new = None;
+        self.reload_edit = false;
+        self.error = None;
+        self.info = None;
+        self.view = View::Dashboard;
+        self.base = Some(dir.clone());
+        self.store_last_project(&dir);
+        true
+    }
+
+    /// The open project, if any.
+    pub fn project(&self) -> Option<&Path> {
+        self.base.as_deref()
+    }
+
+    /// The last error message, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn last_project_path(&self) -> Option<PathBuf> {
+        self.colours_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|d| d.join("last-project"))
+    }
+
+    fn last_project(&self) -> Option<PathBuf> {
+        let path = self.last_project_path()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        Some(PathBuf::from(text.trim())).filter(|p| !p.as_os_str().is_empty())
+    }
+
+    fn store_last_project(&self, dir: &Path) {
+        if let Some(path) = self.last_project_path() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, dir.to_string_lossy().as_bytes());
+        }
+    }
+
+    fn send(&self, command: Command) {
+        if let Some(w) = &self.worker {
+            w.send(command);
+        }
+    }
+
+    /// Choose a project folder in the native dialog and open it.
+    fn choose_project(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            self.open_project(&dir);
         }
     }
 
@@ -263,7 +369,7 @@ impl ReqGuiApp {
 
     fn send_save(&mut self) {
         if let Some(form) = self.edit.take() {
-            self.worker.send(Command::Save {
+            self.send(Command::Save {
                 update: form.update(),
                 opened: Box::new(form.opened),
             });
@@ -293,7 +399,7 @@ impl ReqGuiApp {
     pub fn create(&mut self) {
         if let Some(form) = self.new.take() {
             let parent = Some(form.parent.trim().to_string()).filter(|p| !p.is_empty());
-            self.worker.send(Command::Create {
+            self.send(Command::Create {
                 kind: form.kind,
                 title: form.title,
                 parent,
@@ -330,7 +436,7 @@ impl ReqGuiApp {
     /// Ask the worker for the decisions against `reference`.
     pub fn compare_with(&mut self, reference: &str) {
         self.reference = reference.to_string();
-        self.worker.send(Command::Decisions(reference.to_string()));
+        self.send(Command::Decisions(reference.to_string()));
     }
 
     /// The colours in use.
@@ -373,12 +479,13 @@ impl ReqGuiApp {
     pub fn select(&mut self, id: &str) {
         self.selected = Some(id.to_string());
         self.view = View::Requirement;
-        self.worker.send(Command::Trace(id.to_string()));
+        self.send(Command::Trace(id.to_string()));
     }
 
     /// Take the worker's events into the state.
     fn poll(&mut self) {
-        for event in self.worker.poll() {
+        let events = self.worker.as_ref().map(Worker::poll).unwrap_or_default();
+        for event in events {
             match event {
                 Event::Snapshot(s) => {
                     self.snapshot = Some(s);
@@ -394,7 +501,7 @@ impl ReqGuiApp {
                     }
                     // The selected requirement may have changed: new trace.
                     if let Some(id) = &self.selected {
-                        self.worker.send(Command::Trace(id.clone()));
+                        self.send(Command::Trace(id.clone()));
                     }
                 }
                 Event::Trace(id, text) => self.trace = Some((id, text)),
@@ -420,7 +527,7 @@ impl ReqGuiApp {
                     self.error = None;
                     self.selected = Some(id.clone());
                     self.view = View::Requirement;
-                    self.worker.send(Command::Trace(id));
+                    self.send(Command::Trace(id));
                 }
                 Event::Conflict(message) => {
                     self.error = Some(message);
@@ -451,12 +558,16 @@ impl ReqGuiApp {
             ui.horizontal(|ui| {
                 ui.strong("req");
                 // The project folder; the full path on hover.
-                let folder = self.base.file_name().map_or_else(
-                    || self.base.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                ui.label(folder)
-                    .on_hover_text(self.base.display().to_string());
+                if let Some(base) = &self.base {
+                    let folder = base.file_name().map_or_else(
+                        || base.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    ui.label(folder).on_hover_text(base.display().to_string());
+                }
+                if ui.button("Open project…").clicked() {
+                    self.choose_project();
+                }
                 ui.separator();
                 ui.selectable_value(&mut self.view, View::Dashboard, "Dashboard");
                 if self.selected.is_some() {
@@ -490,6 +601,21 @@ impl ReqGuiApp {
         self.new_window(ui);
         #[cfg(feature = "reqif")]
         self.reqif_window(ui);
+        if self.base.is_none() {
+            // No project yet: a start page instead of an error (LLR-0054).
+            let mut open = false;
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.heading("No req project open");
+                ui.label("Choose a folder that contains a req project (a .req/ folder).");
+                if ui.button("Open project…").clicked() {
+                    open = true;
+                }
+            });
+            if open {
+                self.choose_project();
+            }
+            return;
+        }
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.label("Scanning…");
@@ -760,7 +886,7 @@ impl ReqGuiApp {
                 return;
             }
             if yes {
-                self.worker.send(match pending {
+                self.send(match pending {
                     Pending::Confirm { child } => Command::Confirm(child),
                     Pending::Accept { name, stale } => Command::Accept(name, stale),
                     Pending::Reject { name } => Command::Reject(name),
@@ -895,7 +1021,7 @@ impl ReqGuiApp {
         });
         if run && let Some(form) = self.reqif.take() {
             let (file, mapping) = (form.file.expect("enabled only with a file"), form.mapping);
-            self.worker.send(if form.export {
+            self.send(if form.export {
                 Command::ReqifExport { file, mapping }
             } else {
                 Command::ReqifPreview { file, mapping }
@@ -1235,4 +1361,12 @@ fn show_diff(ui: &mut egui::Ui, d: &req_view::RequirementChangeDiff) {
             ui.label(job);
         }
     }
+}
+
+/// The message for a folder that is no req project (LLR-0054).
+fn not_a_project(dir: &Path) -> String {
+    format!(
+        "{} is not a req project (no .req/ folder; run `req init` there)",
+        dir.display()
+    )
 }

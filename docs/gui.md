@@ -1,7 +1,9 @@
 # Graphical Interface
 
-`req-gui [DIR]` opens the req project in `DIR` (default: the current
-directory). It is a client of the engine like the CLI and the MCP server: every
+`req-gui [DIR]` opens the req project in `DIR`; without `DIR` it opens the
+current directory if it is a req project, otherwise the project opened last.
+*Open project…* in the toolbar chooses another project folder (in the native
+folder dialog); without any project the GUI starts with that button. It is a client of the engine like the CLI and the MCP server: every
 figure, state and diff comes from the engine, and it stays outside the
 qualified core.
 
