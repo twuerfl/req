@@ -6,6 +6,7 @@
 //! latest [`worker::Snapshot`] ([`app`]).
 
 pub mod app;
+pub mod colours;
 pub mod worker;
 
 pub use app::ReqGuiApp;

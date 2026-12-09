@@ -6,7 +6,8 @@
 //! files change.
 
 use req_engine::trace::{TraceGaps, ValidationIssue};
-use req_engine::{Coverage, ReqEngine, Requirement};
+use req_engine::{Coverage, FulfilmentState, ReqEngine, Requirement};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -37,6 +38,8 @@ pub struct Snapshot {
     pub gaps: TraceGaps,
     pub without_tests: Vec<String>,
     pub issues: Vec<ValidationIssue>,
+    /// Fulfilment state per requirement (LLR-0058).
+    pub fulfilment: BTreeMap<String, FulfilmentState>,
     /// Kind prefixes in the project's order (e.g. HLR, LLR, TST).
     pub kinds: Vec<String>,
 }
@@ -138,6 +141,7 @@ fn snapshot(engine: &ReqEngine) -> req_engine::Result<Snapshot> {
         gaps: engine.gaps_full()?,
         without_tests: engine.requirements_without_tests()?,
         issues: engine.validate()?,
+        fulfilment: engine.fulfilment()?,
         kinds: engine
             .kinds()
             .kinds()

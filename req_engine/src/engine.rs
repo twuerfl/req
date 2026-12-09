@@ -1430,6 +1430,185 @@ impl ReqEngine {
         self.cache.calculate_coverage()
     }
 
+    /// The fulfilment state of every local requirement (LLR-0058): what its
+    /// kind expects (children, code and test, or a verifying test) decides
+    /// between `missing`, `partial` and `fulfilled`; suspect or unconfirmed
+    /// links and `draft` lower `fulfilled` to `partial`; deprecated and
+    /// rejected requirements are `retired`.
+    // REQ: LLR-0058
+    pub fn fulfilment(&self) -> Result<std::collections::BTreeMap<String, FulfilmentState>> {
+        use crate::suspect::{LinkState, link_state};
+        use req_lib::KindRole;
+        use std::collections::BTreeMap;
+
+        let graph = self.graph()?;
+        let deep = if self.collected()?.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.deep_coverage()?
+        };
+        let verified: HashSet<&str> = graph
+            .links
+            .iter()
+            .filter(|l| l.link_type == req_lib::LinkType::Verifies)
+            .map(|l| l.target.as_str())
+            .collect();
+        let local = |id: &str| req_lib::namespace::split_namespace(id).0.is_none();
+
+        fn eval(
+            id: &str,
+            graph: &TraceGraph,
+            deep: &BTreeMap<String, req_lib::DeepCoverage>,
+            verified: &HashSet<&str>,
+            memo: &mut BTreeMap<String, FulfilmentState>,
+            visiting: &mut Vec<String>,
+        ) -> FulfilmentState {
+            if let Some(done) = memo.get(id) {
+                return done.clone();
+            }
+            let Some(req) = graph.get_requirement(id) else {
+                return FulfilmentState {
+                    state: Fulfilment::Missing,
+                    reasons: vec![format!("{id} does not exist")],
+                };
+            };
+            if matches!(
+                req.status,
+                RequirementStatus::Deprecated | RequirementStatus::Rejected
+            ) {
+                let s = FulfilmentState {
+                    state: Fulfilment::Retired,
+                    reasons: vec![req.status.as_str().to_string()],
+                };
+                memo.insert(id.to_string(), s.clone());
+                return s;
+            }
+            if visiting.iter().any(|v| v == id) {
+                return FulfilmentState {
+                    state: Fulfilment::Partial,
+                    reasons: vec!["parent cycle".to_string()],
+                };
+            }
+            visiting.push(id.to_string());
+            let mut reasons = Vec::new();
+            let across_levels = |reasons: &mut Vec<String>| {
+                if deep.get(id).is_some_and(|d| d.covered) {
+                    Fulfilment::Fulfilled
+                } else {
+                    reasons.push("not covered across levels".to_string());
+                    Fulfilment::Partial
+                }
+            };
+            let mut state = match req.req_type.role() {
+                KindRole::TopLevel | KindRole::Intermediate if graph.refined_downstream(id) => {
+                    across_levels(&mut reasons)
+                }
+                KindRole::TopLevel | KindRole::Intermediate => {
+                    let children: Vec<String> = graph
+                        .get_children(id)
+                        .into_iter()
+                        .filter(|c| c.req_type.role() != KindRole::Verification)
+                        .map(|c| c.id.clone())
+                        .collect();
+                    let states: Vec<(String, FulfilmentState)> = children
+                        .into_iter()
+                        .map(|c| {
+                            let s = eval(&c, graph, deep, verified, memo, visiting);
+                            (c, s)
+                        })
+                        .filter(|(_, s)| s.state != Fulfilment::Retired)
+                        .collect();
+                    if states.is_empty() {
+                        reasons.push("no children".to_string());
+                        Fulfilment::Missing
+                    } else {
+                        for (c, s) in &states {
+                            match s.state {
+                                Fulfilment::Missing => reasons.push(format!("child {c} missing")),
+                                Fulfilment::Partial => reasons.push(format!("child {c} partial")),
+                                _ => {}
+                            }
+                        }
+                        if reasons.is_empty() {
+                            Fulfilment::Fulfilled
+                        } else {
+                            Fulfilment::Partial
+                        }
+                    }
+                }
+                KindRole::Implementation if graph.refined_downstream(id) => {
+                    across_levels(&mut reasons)
+                }
+                KindRole::Implementation => {
+                    let has_code = graph.code_refs.get(id).is_some_and(|r| !r.is_empty());
+                    match (has_code, verified.contains(id)) {
+                        (false, _) => {
+                            reasons.push("no code".to_string());
+                            Fulfilment::Missing
+                        }
+                        (true, false) => {
+                            reasons.push("no verifying test".to_string());
+                            Fulfilment::Partial
+                        }
+                        (true, true) => Fulfilment::Fulfilled,
+                    }
+                }
+                // Tests usually verify the specified requirement, not the
+                // test specification itself (CLAUDE.md): either counts.
+                KindRole::Verification => {
+                    if verified.contains(id) || req.parents().iter().any(|p| verified.contains(p)) {
+                        Fulfilment::Fulfilled
+                    } else {
+                        reasons.push("no verifying test".to_string());
+                        Fulfilment::Missing
+                    }
+                }
+            };
+            // Links to review and drafts lower `fulfilled` to `partial`.
+            for parent in req.parents() {
+                if let Some(p) = graph.get_requirement(parent) {
+                    match link_state(req, p) {
+                        LinkState::Suspect => {
+                            reasons.push(format!("parent {parent} changed (suspect)"))
+                        }
+                        LinkState::Unconfirmed => {
+                            reasons.push(format!("link to {parent} unconfirmed"))
+                        }
+                        _ => continue,
+                    }
+                    if state == Fulfilment::Fulfilled {
+                        state = Fulfilment::Partial;
+                    }
+                }
+            }
+            if req.status == RequirementStatus::Draft {
+                reasons.push("draft".to_string());
+                if state == Fulfilment::Fulfilled {
+                    state = Fulfilment::Partial;
+                }
+            }
+            visiting.pop();
+            let s = FulfilmentState { state, reasons };
+            memo.insert(id.to_string(), s.clone());
+            s
+        }
+
+        let mut memo = BTreeMap::new();
+        let mut ids: Vec<String> = graph
+            .requirements
+            .values()
+            .filter(|r| local(&r.id))
+            .map(|r| r.id.clone())
+            .collect();
+        ids.sort();
+        let mut out = BTreeMap::new();
+        for id in ids {
+            let s = eval(&id, &graph, &deep, &verified, &mut memo, &mut Vec::new());
+            out.insert(id, s);
+        }
+        Ok(out)
+    }
+
     /// Requirements expected to be implemented that have no verifying test,
     /// without those refined (and verified) downstream (LLR-0046, LLR-0053).
     // REQ: LLR-0053
@@ -2464,6 +2643,28 @@ pub struct RequirementUpdate {
     pub text: Option<String>,
     pub status: Option<RequirementStatus>,
     pub parents: Option<Vec<String>>,
+}
+
+/// Fulfilment state of a requirement (LLR-0058).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fulfilment {
+    /// Everything its kind expects is there.
+    Fulfilled,
+    /// Something is there, something is missing or must be reviewed.
+    Partial,
+    /// Nothing of what its kind expects is there.
+    Missing,
+    /// `deprecated` or `rejected`: expects nothing.
+    Retired,
+}
+
+/// A requirement's fulfilment state with the reasons that lead to it
+/// (LLR-0058).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FulfilmentState {
+    pub state: Fulfilment,
+    pub reasons: Vec<String>,
 }
 
 /// A rule of `req check --fail-on` (LLR-0053): a condition that makes a

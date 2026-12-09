@@ -2,9 +2,10 @@
 //! (LLR-0054). Everything shown comes from the latest [`Snapshot`] or a
 //! trace the engine produced; this module only lays it out.
 
+use crate::colours::{self, Colours};
 use crate::worker::{Command, Event, Snapshot, Worker};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use req_engine::Requirement;
+use req_engine::{Fulfilment, Requirement};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,10 @@ pub struct ReqGuiApp {
     error: Option<String>,
     view: View,
     markdown: CommonMarkCache,
+    colours: Colours,
+    /// Where the colours are stored; `None`: not stored.
+    colours_path: Option<PathBuf>,
+    show_colours: bool,
 }
 
 impl ReqGuiApp {
@@ -31,6 +36,20 @@ impl ReqGuiApp {
     /// as soon as the worker has news.
     // REQ: LLR-0054
     pub fn new(base: &Path, ctx: Option<egui::Context>) -> Self {
+        Self::with_colours_path(base, ctx, Colours::default_path())
+    }
+
+    /// Like [`Self::new`], with the colours stored in `colours_path`.
+    // REQ: LLR-0059
+    pub fn with_colours_path(
+        base: &Path,
+        ctx: Option<egui::Context>,
+        colours_path: Option<PathBuf>,
+    ) -> Self {
+        let colours = colours_path
+            .as_deref()
+            .map(Colours::load)
+            .unwrap_or_default();
         let base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
         let worker = Worker::spawn(&base, move || {
             if let Some(ctx) = &ctx {
@@ -46,7 +65,41 @@ impl ReqGuiApp {
             error: None,
             view: View::Dashboard,
             markdown: CommonMarkCache::default(),
+            colours,
+            colours_path,
+            show_colours: false,
         }
+    }
+
+    /// The colours in use.
+    pub fn colours(&self) -> Colours {
+        self.colours
+    }
+
+    /// Change the colour of `state` and store it.
+    // REQ: LLR-0059
+    pub fn set_colour(&mut self, state: Fulfilment, rgb: [u8; 3]) {
+        *self.colours.slot(state) = rgb;
+        self.store_colours();
+    }
+
+    /// Back to the default colours, stored.
+    pub fn reset_colours(&mut self) {
+        self.colours = Colours::default();
+        self.store_colours();
+    }
+
+    fn store_colours(&self) {
+        if let Some(path) = &self.colours_path {
+            let _ = self.colours.save(path);
+        }
+    }
+
+    /// State text and colour of `id` (from the engine's fulfilment).
+    fn state_of(&self, s: &Snapshot, id: &str) -> Option<(Fulfilment, egui::Color32)> {
+        s.fulfilment
+            .get(id)
+            .map(|f| (f.state, self.colours.of(f.state)))
     }
 
     /// The latest state reported by the engine, if a scan has finished.
@@ -92,11 +145,15 @@ impl ReqGuiApp {
                 if self.selected.is_some() {
                     ui.selectable_value(&mut self.view, View::Requirement, "Requirement");
                 }
+                if ui.button("Colours").clicked() {
+                    self.show_colours = !self.show_colours;
+                }
                 if let Some(e) = &self.error {
                     ui.colored_label(egui::Color32::RED, e);
                 }
             });
         });
+        self.colours_window(ui);
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.label("Scanning…");
@@ -110,10 +167,48 @@ impl ReqGuiApp {
             });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match self.view {
-                View::Dashboard => dashboard(ui, &snapshot),
+                View::Dashboard => dashboard(ui, &snapshot, &self.colours),
                 View::Requirement => self.detail(ui, &snapshot),
             });
         });
+    }
+
+    /// The settings window for the colours (LLR-0059).
+    fn colours_window(&mut self, ui: &mut egui::Ui) {
+        if !self.show_colours {
+            return;
+        }
+        let mut open = true;
+        let mut changed: Option<(Fulfilment, [u8; 3])> = None;
+        let mut reset = false;
+        egui::Window::new("Colours")
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                for state in [
+                    Fulfilment::Fulfilled,
+                    Fulfilment::Partial,
+                    Fulfilment::Missing,
+                    Fulfilment::Retired,
+                ] {
+                    ui.horizontal(|ui| {
+                        let mut rgb = *self.colours.slot(state);
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            changed = Some((state, rgb));
+                        }
+                        ui.label(colours::label(state));
+                    });
+                }
+                if ui.button("Reset to defaults").clicked() {
+                    reset = true;
+                }
+            });
+        if let Some((state, rgb)) = changed {
+            self.set_colour(state, rgb);
+        }
+        if reset {
+            self.reset_colours();
+        }
+        self.show_colours = open;
     }
 
     /// Requirements nested under their local parents, top-level first in
@@ -144,9 +239,14 @@ impl ReqGuiApp {
         req: &'a Requirement,
         path: &mut Vec<&'a str>,
     ) {
-        let mut label = format!("{} {} [{}]", req.id, req.title, req.status.as_str());
+        let mut text = format!("{} {} [{}]", req.id, req.title, req.status.as_str());
         if s.gaps.suspect.contains(&req.id) {
-            label.push_str(" (suspect)");
+            text.push_str(" (suspect)");
+        }
+        let mut label = egui::RichText::new(&text);
+        if let Some((state, colour)) = self.state_of(s, &req.id) {
+            text.push_str(&format!(" · {}", colours::label(state)));
+            label = egui::RichText::new(text).color(colour);
         }
         let mut children: Vec<&Requirement> = s
             .requirements
@@ -194,6 +294,15 @@ impl ReqGuiApp {
             ui.label("Parents");
             ui.label(req.parents().join(", "));
             ui.end_row();
+            if let Some(f) = s.fulfilment.get(&req.id) {
+                ui.label("Fulfilment");
+                let mut text = colours::label(f.state).to_string();
+                if !f.reasons.is_empty() {
+                    text.push_str(&format!(": {}", f.reasons.join("; ")));
+                }
+                ui.colored_label(self.colours.of(f.state), text);
+                ui.end_row();
+            }
             if s.gaps.suspect.contains(&req.id) {
                 ui.label("Suspect");
                 ui.colored_label(
@@ -227,7 +336,20 @@ impl ReqGuiApp {
 
 /// Coverage and gaps as the engine reports them.
 // REQ: LLR-0054
-fn dashboard(ui: &mut egui::Ui, s: &Snapshot) {
+fn dashboard(ui: &mut egui::Ui, s: &Snapshot, colours: &Colours) {
+    ui.heading("Fulfilment");
+    ui.horizontal(|ui| {
+        for state in [
+            Fulfilment::Fulfilled,
+            Fulfilment::Partial,
+            Fulfilment::Missing,
+            Fulfilment::Retired,
+        ] {
+            let n = s.fulfilment.values().filter(|f| f.state == state).count();
+            ui.colored_label(colours.of(state), format!("{}: {n}", colours::label(state)));
+        }
+    });
+    ui.separator();
     let c = &s.coverage;
     ui.heading("Coverage");
     egui::Grid::new("coverage").num_columns(2).show(ui, |ui| {
