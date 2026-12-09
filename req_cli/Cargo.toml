@@ -1,6 +1,6 @@
 [package]
 name = "req-trace"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "req: git-native requirement traceability for safety-critical systems (CLI, binary `req`)"
 license = "MIT OR Apache-2.0"
@@ -18,13 +18,13 @@ path = "src/main.rs"
 
 [dependencies]
 # Engine — all business logic
-req_engine = { path = "../req_engine", version = "0.2.1" }
+req_engine = { path = "../req_engine", version = "0.2.2" }
 # Git host adapters (network via gh/glab) — outside the qualified core
-req_host = { path = "../req_host", version = "0.2.1" }
+req_host = { path = "../req_host", version = "0.2.2" }
 # ReqIF import/export, outside the qualified core (LLR-0063)
-req_reqif = { path = "../req_reqif", version = "0.2.1" }
+req_reqif = { path = "../req_reqif", version = "0.2.2" }
 # Shared presentation (diffs of proposals, LLR-0060)
-req_view = { path = "../req_view", version = "0.2.1" }
+req_view = { path = "../req_view", version = "0.2.2" }
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive", "color", "suggestions"] }
