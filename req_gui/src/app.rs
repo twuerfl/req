@@ -14,6 +14,7 @@ enum View {
     Dashboard,
     Requirement,
     Review,
+    Repositories,
 }
 
 /// A decision waiting for the person's confirmation in a dialog (LLR-0055).
@@ -22,6 +23,16 @@ pub enum Pending {
     Confirm {
         child: String,
     },
+    /// Pull one upstream (`Some`) or all (LLR-0057).
+    Pull {
+        id: Option<String>,
+    },
+    /// Collect one downstream bundle (`Some`) or all (LLR-0057).
+    Collect {
+        id: Option<String>,
+    },
+    /// Write the trace bundle for the level above (LLR-0057).
+    Publish,
     /// Save an edit that changes the status (LLR-0056).
     SaveStatus {
         id: String,
@@ -270,6 +281,11 @@ impl ReqGuiApp {
         }
     }
 
+    /// Show the multi-repository view.
+    pub fn show_repositories(&mut self) {
+        self.view = View::Repositories;
+    }
+
     /// Show the review view.
     pub fn show_review(&mut self) {
         self.view = View::Review;
@@ -393,6 +409,7 @@ impl ReqGuiApp {
                     ui.selectable_value(&mut self.view, View::Requirement, "Requirement");
                 }
                 ui.selectable_value(&mut self.view, View::Review, "Review");
+                ui.selectable_value(&mut self.view, View::Repositories, "Repositories");
                 if ui.button("New requirement").clicked() {
                     self.begin_new();
                 }
@@ -424,6 +441,7 @@ impl ReqGuiApp {
                 View::Dashboard => dashboard(ui, &snapshot, &self.colours),
                 View::Requirement => self.detail(ui, &snapshot),
                 View::Review => self.review(ui, &snapshot),
+                View::Repositories => self.repositories(ui, &snapshot),
             });
         });
         self.dialog(ui);
@@ -514,6 +532,82 @@ impl ReqGuiApp {
         }
     }
 
+    /// Upstreams, downstreams, coverage across levels and approval
+    /// findings, as the engine reports them (LLR-0057).
+    // REQ: LLR-0057
+    fn repositories(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let short = |c: &Option<String>| {
+            c.as_deref()
+                .map_or("-".to_string(), |c| c.chars().take(12).collect())
+        };
+        ui.heading("Upstreams");
+        if s.upstream_ids.is_empty() {
+            ui.label("No upstream configured");
+        }
+        for u in &s.upstreams {
+            let via = u
+                .via
+                .as_deref()
+                .map_or(String::new(), |v| format!(" (via {v})"));
+            let dirty = if u.dirty { ", uncommitted" } else { "" };
+            ui.label(format!("{}{via}: commit {}{dirty}", u.id, short(&u.commit)));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for id in &s.upstream_ids {
+                if ui.button(format!("Pull {id}…")).clicked() {
+                    self.pending = Some(Pending::Pull {
+                        id: Some(id.clone()),
+                    });
+                }
+            }
+            if s.upstream_ids.len() > 1 && ui.button("Pull all…").clicked() {
+                self.pending = Some(Pending::Pull { id: None });
+            }
+        });
+        ui.separator();
+        ui.heading("Downstreams");
+        if s.downstream_ids.is_empty() {
+            ui.label("No downstream configured");
+        }
+        for d in &s.downstreams {
+            ui.label(format!(
+                "{}: commit {}, bundle {}",
+                d.id,
+                short(&d.commit),
+                d.hash.chars().take(12).collect::<String>()
+            ));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for id in &s.downstream_ids {
+                if ui.button(format!("Collect {id}…")).clicked() {
+                    self.pending = Some(Pending::Collect {
+                        id: Some(id.clone()),
+                    });
+                }
+            }
+            if s.downstream_ids.len() > 1 && ui.button("Collect all…").clicked() {
+                self.pending = Some(Pending::Collect { id: None });
+            }
+        });
+        if let Some(d) = &s.deep {
+            ui.label(format!(
+                "Across levels: {} / {} covered",
+                d.covered, d.top_level
+            ));
+        }
+        for m in &s.gaps.not_covered {
+            ui.label(format!("  {}: {}", m.path.join(" → "), m.reason.as_str()));
+        }
+        ui.separator();
+        ui.heading("Trace bundle");
+        if ui.button("Publish…").clicked() {
+            self.pending = Some(Pending::Publish);
+        }
+        for f in &s.approval_findings {
+            ui.colored_label(egui::Color32::YELLOW, f);
+        }
+    }
+
     /// The confirmation dialog of a pending decision.
     fn dialog(&mut self, ui: &mut egui::Ui) {
         let Some(pending) = self.pending.clone() else {
@@ -532,6 +626,25 @@ impl ReqGuiApp {
                 "Accept anyway",
             ),
             Pending::Reject { name } => (format!("Reject proposal {name}?"), "Reject"),
+            Pending::Pull { id } => (
+                format!(
+                    "Pull the baseline of {}? This replaces requirements/external/ and \
+                     .req/upstream.lock.",
+                    id.as_deref().unwrap_or("every upstream")
+                ),
+                "Pull",
+            ),
+            Pending::Collect { id } => (
+                format!(
+                    "Collect the bundle of {}? This updates .req/downstream/ and the lock.",
+                    id.as_deref().unwrap_or("every downstream")
+                ),
+                "Collect",
+            ),
+            Pending::Publish => (
+                "Write the trace bundle for the level above?".to_string(),
+                "Publish",
+            ),
             Pending::SaveStatus { id, from, to } => (
                 format!("Change the status of {id} from {from} to {to}?"),
                 "Change status",
@@ -567,6 +680,9 @@ impl ReqGuiApp {
                     Pending::Confirm { child } => Command::Confirm(child),
                     Pending::Accept { name, stale } => Command::Accept(name, stale),
                     Pending::Reject { name } => Command::Reject(name),
+                    Pending::Pull { id } => Command::Pull(id),
+                    Pending::Collect { id } => Command::Collect(id),
+                    Pending::Publish => Command::Publish,
                     Pending::SaveStatus { .. } => unreachable!("handled above"),
                 });
             }
