@@ -41,6 +41,7 @@ pub mod downstream;
 pub mod engine;
 pub mod error;
 pub mod parser;
+pub mod proposals;
 pub mod provenance;
 pub mod scanner;
 pub mod suspect;

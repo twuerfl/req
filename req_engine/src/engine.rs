@@ -595,9 +595,132 @@ impl ReqEngine {
     // REQ: LLR-0052
     pub fn update_requirement(&self, id: &str, update: &RequirementUpdate) -> Result<Requirement> {
         use crate::adapter::markdown::{
-            ChangedFields, set_parent_hashes_in_content, set_tool_version_in_content,
-            update_fields_in_content,
+            set_parent_hashes_in_content, set_tool_version_in_content, update_fields_in_content,
         };
+        let (old, new, changed) = self.plan_update(id, update)?;
+        let path = old
+            .source_file
+            .clone()
+            .unwrap_or_else(|| self.requirement_path(&old));
+        let original = std::fs::read_to_string(&path)?;
+        let mut content = update_fields_in_content(&original, &new, changed)?;
+        if changed.parents {
+            content = set_parent_hashes_in_content(&content, &new)?;
+        }
+        // A file the tool changes carries the tool's version (LLR-0013).
+        let content = set_tool_version_in_content(&content)?;
+        std::fs::write(&path, content)?;
+        self.load_requirements_from_disk()?;
+        self.cache
+            .get_requirement(&new.id)?
+            .ok_or_else(|| Error::RequirementNotFound(new.id.clone()))
+    }
+
+    /// Propose a change to an existing local requirement (LLR-0060): checked
+    /// like [`Self::update_requirement`], but only written as a proposal in
+    /// `.req/proposals/`; the requirement does not change.
+    // REQ: LLR-0060
+    pub fn propose_change(
+        &self,
+        id: &str,
+        change: &crate::proposals::ProposedChange,
+        rationale: &str,
+        origin: &str,
+    ) -> Result<crate::proposals::Proposal> {
+        if rationale.trim().is_empty() {
+            return Err(Error::Config("a proposal needs a rationale".to_string()));
+        }
+        let (old, _, _) = self.plan_update(id, &Self::as_update(change))?;
+        let name = crate::proposals::write(
+            &self.base,
+            &old.id,
+            change,
+            rationale,
+            origin,
+            &crate::suspect::content_hash(&old),
+        )?;
+        self.proposal(&name)
+    }
+
+    fn as_update(change: &crate::proposals::ProposedChange) -> RequirementUpdate {
+        RequirementUpdate {
+            title: change.title.clone(),
+            text: change.text.clone(),
+            status: change.status,
+            parents: change.parents.clone(),
+        }
+    }
+
+    /// Proposal `name`, marked stale if its target changed since (LLR-0060).
+    // REQ: LLR-0060
+    pub fn proposal(&self, name: &str) -> Result<crate::proposals::Proposal> {
+        let mut p = crate::proposals::read(&self.base, name)?;
+        self.load_requirements_from_disk()?;
+        p.stale = match self.cache.get_requirement(&p.target)? {
+            Some(target) => crate::suspect::content_hash(&target) != p.base_hash,
+            None => true,
+        };
+        Ok(p)
+    }
+
+    /// The open proposals, sorted by name (LLR-0060).
+    pub fn proposals(&self) -> Result<Vec<crate::proposals::Proposal>> {
+        crate::proposals::names(&self.base)?
+            .iter()
+            .map(|n| self.proposal(n))
+            .collect()
+    }
+
+    /// The target of proposal `name` as it is and as it would be after
+    /// accepting, checked like accepting (LLR-0060). Clients turn this into
+    /// a diff (`req_view`).
+    // REQ: LLR-0060
+    pub fn proposal_preview(&self, name: &str) -> Result<(Requirement, Requirement)> {
+        let p = self.proposal(name)?;
+        let (old, new, _) = self.plan_update(&p.target, &Self::as_update(&p.change))?;
+        Ok((old, new))
+    }
+
+    /// Accept proposal `name`: apply it through
+    /// [`Self::update_requirement`] and remove it. A stale proposal needs
+    /// `force` (LLR-0060).
+    // REQ: LLR-0060
+    pub fn accept_proposal(&self, name: &str, force: bool) -> Result<Requirement> {
+        let p = self.proposal(name)?;
+        if p.stale && !force {
+            return Err(Error::Config(format!(
+                "proposal {name} is stale: {} changed since it was proposed \
+                 (review the diff, then accept with force)",
+                p.target
+            )));
+        }
+        let updated = self.update_requirement(&p.target, &Self::as_update(&p.change))?;
+        std::fs::remove_file(crate::proposals::path_of(&self.base, name)?)?;
+        Ok(updated)
+    }
+
+    /// Reject proposal `name`: remove it; nothing else changes (LLR-0060).
+    // REQ: LLR-0060
+    pub fn reject_proposal(&self, name: &str) -> Result<crate::proposals::Proposal> {
+        let p = self.proposal(name)?;
+        std::fs::remove_file(crate::proposals::path_of(&self.base, name)?)?;
+        Ok(p)
+    }
+
+    /// Check an update and compute the requirement after it, without writing
+    /// anything: (before, after, changed fields). Used by
+    /// [`Self::update_requirement`] and for proposals (LLR-0060).
+    // REQ: LLR-0052
+    fn plan_update(
+        &self,
+        id: &str,
+        update: &RequirementUpdate,
+    ) -> Result<(
+        Requirement,
+        Requirement,
+        crate::adapter::markdown::ChangedFields,
+    )> {
+        use crate::adapter::markdown::ChangedFields;
         let id = self.local_id(id);
         self.ensure_local(&id)?;
         self.load_requirements_from_disk()?;
@@ -696,23 +819,7 @@ impl ReqEngine {
             return Err(Error::Config(format!("{id}: the update changes nothing")));
         }
         self.ensure_safe(std::slice::from_ref(&new))?;
-
-        let path = old
-            .source_file
-            .clone()
-            .unwrap_or_else(|| self.requirement_path(&old));
-        let original = std::fs::read_to_string(&path)?;
-        let mut content = update_fields_in_content(&original, &new, changed)?;
-        if changed.parents {
-            content = set_parent_hashes_in_content(&content, &new)?;
-        }
-        // A file the tool changes carries the tool's version (LLR-0013).
-        let content = set_tool_version_in_content(&content)?;
-        std::fs::write(&path, content)?;
-        self.load_requirements_from_disk()?;
-        self.cache
-            .get_requirement(&id)?
-            .ok_or_else(|| Error::RequirementNotFound(id))
+        Ok((old, new, changed))
     }
 
     /// Re-confirm the parent links of `id`: record the current hash of each
