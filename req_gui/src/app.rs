@@ -16,6 +16,7 @@ enum View {
     Review,
     Repositories,
     Check,
+    Data,
 }
 
 /// A decision waiting for the person's confirmation in a dialog (LLR-0055).
@@ -40,6 +41,22 @@ pub enum Pending {
         file: PathBuf,
         mapping: Option<PathBuf>,
         preview: req_reqif::ImportPreview,
+    },
+    /// Import a JSON or Markdown file after its preview (LLR-0066).
+    Import {
+        file: PathBuf,
+        format: String,
+        preview: req_view::ImportPreview,
+    },
+    /// Import the selected AI suggestions as drafts (LLR-0066).
+    ImportAi {
+        file: PathBuf,
+        selected: Vec<usize>,
+        titles: Vec<String>,
+    },
+    /// Rewrite the listed files with `req migrate` (LLR-0066).
+    Migrate {
+        files: Vec<PathBuf>,
     },
     /// Re-confirm every listed requirement's links (LLR-0065).
     ConfirmAll {
@@ -191,6 +208,10 @@ pub struct ReqGuiApp {
     impact: Option<req_engine::trace::ImpactResult>,
     /// Editor command with `{file}` and `{line}`; empty: system default.
     editor: String,
+    /// The loaded AI suggestions: file and (selected, label) (LLR-0066).
+    suggestions: Option<(PathBuf, Vec<(bool, String)>)>,
+    provenance: Option<Vec<String>>,
+    export_format: String,
     #[cfg(feature = "reqif")]
     reqif: Option<ReqifForm>,
 }
@@ -254,6 +275,9 @@ impl ReqGuiApp {
             visible: None,
             impact: None,
             editor: String::new(),
+            suggestions: None,
+            provenance: None,
+            export_format: "json".to_string(),
             #[cfg(feature = "reqif")]
             reqif: None,
         };
@@ -631,6 +655,88 @@ impl ReqGuiApp {
         self.send(Command::Impact(id.to_string()));
     }
 
+    /// Preview importing `file` (format by extension); the import itself
+    /// follows the dialog (LLR-0066).
+    // REQ: LLR-0066
+    pub fn import_file(&mut self, file: &Path) {
+        let format = match file.extension().and_then(|e| e.to_str()) {
+            Some("json") => "json",
+            _ => "markdown",
+        };
+        self.send(Command::ImportPreview {
+            file: file.to_path_buf(),
+            format: format.to_string(),
+        });
+    }
+
+    /// Export as `json`, `markdown` or `ai-context` to `file` (LLR-0066).
+    pub fn export_to(&mut self, format: &str, file: &Path) {
+        self.send(Command::Export {
+            format: format.to_string(),
+            file: file.to_path_buf(),
+        });
+    }
+
+    /// Read the AI suggestions of `file`.
+    pub fn load_suggestions(&mut self, file: &Path) {
+        self.send(Command::LoadSuggestions(file.to_path_buf()));
+    }
+
+    /// The loaded AI suggestions (selected, label), for changing the
+    /// selection.
+    pub fn suggestions_mut(&mut self) -> Option<&mut Vec<(bool, String)>> {
+        self.suggestions.as_mut().map(|(_, v)| v)
+    }
+
+    /// `true` once AI suggestions are loaded.
+    pub fn has_suggestions(&self) -> bool {
+        self.suggestions.is_some()
+    }
+
+    /// Ask to import the selected AI suggestions (LLR-0066).
+    // REQ: LLR-0066
+    pub fn import_selected(&mut self) {
+        let Some((file, items)) = &self.suggestions else {
+            return;
+        };
+        let selected: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, (on, _))| *on)
+            .map(|(i, _)| i)
+            .collect();
+        if selected.is_empty() {
+            self.info = Some("no suggestion selected".to_string());
+            return;
+        }
+        let titles = selected.iter().map(|i| items[*i].1.clone()).collect();
+        self.pending = Some(Pending::ImportAi {
+            file: file.clone(),
+            selected,
+            titles,
+        });
+    }
+
+    /// Ask the worker which files `req migrate` would rewrite.
+    pub fn migrate_preview(&mut self) {
+        self.send(Command::MigratePreview);
+    }
+
+    /// Run the provenance check.
+    pub fn check_provenance(&mut self) {
+        self.send(Command::Provenance);
+    }
+
+    /// The last provenance check, one line per violation.
+    pub fn provenance(&self) -> Option<&[String]> {
+        self.provenance.as_deref()
+    }
+
+    /// Show the data view (import, export, maintenance).
+    pub fn show_data(&mut self) {
+        self.view = View::Data;
+    }
+
     /// The tree's search and filters, for changing them.
     pub fn filter_mut(&mut self) -> &mut Filter {
         &mut self.filter
@@ -781,6 +887,28 @@ impl ReqGuiApp {
                     self.error = None;
                 }
                 Event::Decisions(r) => self.report = Some(*r),
+                Event::ImportPreview {
+                    file,
+                    format,
+                    preview,
+                } => {
+                    self.pending = Some(Pending::Import {
+                        file,
+                        format,
+                        preview,
+                    });
+                }
+                Event::Suggestions { file, items } => {
+                    self.suggestions = Some((file, items.into_iter().map(|l| (true, l)).collect()));
+                }
+                Event::MigratePreview(files) => {
+                    if files.is_empty() {
+                        self.info = Some("nothing to migrate".to_string());
+                    } else {
+                        self.pending = Some(Pending::Migrate { files });
+                    }
+                }
+                Event::Provenance(list) => self.provenance = Some(list),
                 Event::Impact(r) => {
                     if self.selected.as_deref() == Some(r.requirement_id.as_str()) {
                         self.impact = Some(*r);
@@ -858,6 +986,7 @@ impl ReqGuiApp {
                 ui.selectable_value(&mut self.view, View::Review, "Review");
                 ui.selectable_value(&mut self.view, View::Repositories, "Repositories");
                 ui.selectable_value(&mut self.view, View::Check, "Check");
+                ui.selectable_value(&mut self.view, View::Data, "Data");
                 if ui.button("New requirement").clicked() {
                     self.begin_new();
                 }
@@ -924,6 +1053,7 @@ impl ReqGuiApp {
                 View::Review => self.review(ui, &snapshot),
                 View::Repositories => self.repositories(ui, &snapshot),
                 View::Check => self.check_report(ui, &snapshot),
+                View::Data => self.data_view(ui),
             });
         });
         self.dialog(ui);
@@ -1158,6 +1288,42 @@ impl ReqGuiApp {
                     "Import",
                 )
             }
+            Pending::Import { file, preview, .. } => {
+                let list = |ids: &[String]| {
+                    if ids.is_empty() {
+                        "none".to_string()
+                    } else {
+                        ids.join(", ")
+                    }
+                };
+                (
+                    format!(
+                        "Import {}? New: {}. Changed: {}.",
+                        file.display(),
+                        list(&preview.new),
+                        list(&preview.changed)
+                    ),
+                    "Import",
+                )
+            }
+            Pending::ImportAi { titles, .. } => (
+                format!("Import these suggestions as drafts?\n{}", titles.join("\n")),
+                "Import suggestions",
+            ),
+            Pending::Migrate { files } => {
+                let base = self.base.clone().unwrap_or_default();
+                let shown: Vec<String> = files
+                    .iter()
+                    .map(|f| f.strip_prefix(&base).unwrap_or(f).display().to_string())
+                    .collect();
+                (
+                    format!(
+                        "Rewrite these files with req migrate?\n{}",
+                        shown.join("\n")
+                    ),
+                    "Migrate",
+                )
+            }
             Pending::ConfirmAll { ids } => (
                 format!(
                     "Confirm that these requirements still fit their changed or unconfirmed parents?\n{}",
@@ -1213,6 +1379,12 @@ impl ReqGuiApp {
                     Pending::Collect { id } => Command::Collect(id),
                     Pending::Publish => Command::Publish,
                     Pending::ConfirmAll { .. } => Command::ConfirmAll,
+                    Pending::Import { file, format, .. } => Command::Import { file, format },
+                    Pending::ImportAi { file, selected, .. } => {
+                        self.suggestions = None;
+                        Command::ImportAi { file, selected }
+                    }
+                    Pending::Migrate { .. } => Command::Migrate,
                     Pending::SaveSettings { settings, .. } => {
                         self.settings = None;
                         Command::SaveSettings(Box::new(settings))
@@ -1628,6 +1800,83 @@ impl ReqGuiApp {
         for file in tests {
             if ui.link(format!("verified in {}", shown(&file))).clicked() {
                 self.open_location(&file, 1);
+            }
+        }
+    }
+
+    /// Import, AI suggestions, export and maintenance (LLR-0066).
+    // REQ: LLR-0066
+    fn data_view(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Import requirements");
+        if ui.button("Import JSON or Markdown…").clicked()
+            && let Some(file) = rfd::FileDialog::new()
+                .add_filter("Requirements", &["json", "md"])
+                .pick_file()
+        {
+            self.import_file(&file);
+        }
+        ui.separator();
+        ui.heading("AI suggestions");
+        if ui.button("Open suggestions…").clicked()
+            && let Some(file) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+        {
+            self.load_suggestions(&file);
+        }
+        let mut import = false;
+        if let Some((_, items)) = self.suggestions.as_mut() {
+            for (on, label) in items.iter_mut() {
+                ui.checkbox(on, label.as_str());
+            }
+            if ui.button("Import selected…").clicked() {
+                import = true;
+            }
+        }
+        if import {
+            self.import_selected();
+        }
+        ui.separator();
+        ui.heading("Export");
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("export format")
+                .selected_text(self.export_format.clone())
+                .show_ui(ui, |ui| {
+                    for f in ["json", "markdown", "ai-context"] {
+                        ui.selectable_value(&mut self.export_format, f.to_string(), f);
+                    }
+                });
+            if ui.button("Export…").clicked() {
+                let ext = if self.export_format == "markdown" {
+                    "md"
+                } else {
+                    "json"
+                };
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_file_name(format!("requirements.{ext}"))
+                    .save_file()
+                {
+                    let format = self.export_format.clone();
+                    self.export_to(&format, &file);
+                }
+            }
+        });
+        ui.separator();
+        ui.heading("Maintenance");
+        ui.horizontal(|ui| {
+            if ui.button("Migrate…").clicked() {
+                self.migrate_preview();
+            }
+            if ui.button("Check provenance").clicked() {
+                self.check_provenance();
+            }
+        });
+        if let Some(list) = &self.provenance {
+            if list.is_empty() {
+                ui.label("All requirement files carry tool_version");
+            }
+            for l in list {
+                ui.label(l);
             }
         }
     }

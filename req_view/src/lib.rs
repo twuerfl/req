@@ -4,8 +4,9 @@
 //! from what the engine returns and decides nothing. A diff of a requirement
 //! change (LLR-0060) is computed here once, so every client shows the same.
 
-use req_engine::Requirement;
+use req_engine::{ReqEngine, Requirement};
 use serde::Serialize;
+use std::path::Path;
 
 /// One changed field, e.g. `status: draft → approved`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,4 +107,55 @@ pub fn text_diff(old: &str, new: &str) -> Vec<Vec<DiffLine>> {
                 .collect()
         })
         .collect()
+}
+
+/// What an import would do, by local ID (sorted) (LLR-0066).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ImportPreview {
+    pub new: Vec<String>,
+    pub changed: Vec<String>,
+    pub unchanged: Vec<String>,
+}
+
+/// The preview of importing `file` (`json` or `markdown`) without writing:
+/// the file is read with the engine's adapters and compared with the
+/// project (LLR-0066).
+// REQ: LLR-0066
+pub fn import_preview(
+    engine: &ReqEngine,
+    file: &Path,
+    format: &str,
+) -> req_engine::Result<ImportPreview> {
+    use req_engine::adapter::{JsonAdapter, MarkdownAdapter, RequirementAdapter};
+    let read = match format {
+        "json" => JsonAdapter::with_kinds(engine.kinds().clone()).read(file)?,
+        "markdown" | "md" => MarkdownAdapter::with_kinds(engine.kinds().clone()).read(file)?,
+        other => {
+            return Err(req_engine::Error::Config(format!(
+                "Unknown import format: {other}"
+            )));
+        }
+    };
+    engine.scan(None, false)?;
+    let mut p = ImportPreview::default();
+    for r in read {
+        let id = engine.local_id(&r.id);
+        let parents: Vec<String> = r.parents().iter().map(|p| engine.local_id(p)).collect();
+        match engine.cache().get_requirement(&id)? {
+            None => p.new.push(id),
+            Some(old)
+                if old.title == r.title
+                    && old.text.trim() == r.text.trim()
+                    && old.status == r.status
+                    && old.parents() == parents.iter().map(String::as_str).collect::<Vec<_>>() =>
+            {
+                p.unchanged.push(id)
+            }
+            Some(_) => p.changed.push(id),
+        }
+    }
+    for list in [&mut p.new, &mut p.changed, &mut p.unchanged] {
+        list.sort();
+    }
+    Ok(p)
 }
