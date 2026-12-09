@@ -19,9 +19,73 @@ enum View {
 /// A decision waiting for the person's confirmation in a dialog (LLR-0055).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pending {
-    Confirm { child: String },
-    Accept { name: String, stale: bool },
-    Reject { name: String },
+    Confirm {
+        child: String,
+    },
+    /// Save an edit that changes the status (LLR-0056).
+    SaveStatus {
+        id: String,
+        from: String,
+        to: String,
+    },
+    Accept {
+        name: String,
+        stale: bool,
+    },
+    Reject {
+        name: String,
+    },
+}
+
+/// The fields of a requirement being edited (LLR-0056).
+#[derive(Debug, Clone)]
+pub struct EditForm {
+    /// The requirement as it was when the form opened.
+    pub opened: Requirement,
+    pub title: String,
+    pub text: String,
+    pub status: req_engine::RequirementStatus,
+    /// Comma-separated parent IDs.
+    pub parents: String,
+}
+
+impl EditForm {
+    fn of(req: &Requirement) -> Self {
+        Self {
+            opened: req.clone(),
+            title: req.title.clone(),
+            text: req.text.clone(),
+            status: req.status,
+            parents: req.parents().join(", "),
+        }
+    }
+
+    /// Only what changed, for `update_requirement`.
+    fn update(&self) -> req_engine::RequirementUpdate {
+        let parents: Vec<String> = self
+            .parents
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        let o = &self.opened;
+        req_engine::RequirementUpdate {
+            title: (self.title.trim() != o.title).then(|| self.title.clone()),
+            text: (self.text.trim() != o.text.trim()).then(|| self.text.clone()),
+            status: (self.status != o.status).then_some(self.status),
+            parents: (parents.iter().map(String::as_str).collect::<Vec<_>>() != o.parents())
+                .then_some(parents),
+        }
+    }
+}
+
+/// The fields of a new requirement (LLR-0056).
+#[derive(Debug, Clone, Default)]
+pub struct NewForm {
+    pub kind: String,
+    pub title: String,
+    pub parent: String,
 }
 
 /// The `req-gui` application state.
@@ -43,6 +107,10 @@ pub struct ReqGuiApp {
     reference: String,
     report: Option<DecisionReport>,
     fonts_set: bool,
+    edit: Option<EditForm>,
+    new: Option<NewForm>,
+    /// After a conflict: reopen the form from the next snapshot.
+    reload_edit: bool,
 }
 
 impl ReqGuiApp {
@@ -87,6 +155,9 @@ impl ReqGuiApp {
             reference: "HEAD".to_string(),
             report: None,
             fonts_set: false,
+            edit: None,
+            new: None,
+            reload_edit: false,
         }
     }
 
@@ -103,6 +174,100 @@ impl ReqGuiApp {
     /// The last decision report, if one was requested.
     pub fn report(&self) -> Option<&DecisionReport> {
         self.report.as_ref()
+    }
+
+    /// `true` if `id` may be edited: local requirements only, not those of
+    /// pulled upstreams (LLR-0056).
+    pub fn can_edit(&self, id: &str) -> bool {
+        req_engine::namespace::split_namespace(id).0.is_none()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.requirements.iter().any(|r| r.id == id))
+    }
+
+    /// Open the edit form for `id`; `false` if it cannot be edited.
+    // REQ: LLR-0056
+    pub fn begin_edit(&mut self, id: &str) -> bool {
+        if !self.can_edit(id) {
+            return false;
+        }
+        let Some(req) = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.requirements.iter().find(|r| r.id == id))
+        else {
+            return false;
+        };
+        self.edit = Some(EditForm::of(req));
+        self.selected = Some(id.to_string());
+        self.view = View::Requirement;
+        true
+    }
+
+    /// The title in the open edit form, if a form is open.
+    pub fn edit_mut_ref_title(&self) -> Option<&str> {
+        self.edit.as_ref().map(|f| f.title.as_str())
+    }
+
+    /// The open edit form, for changing its fields.
+    pub fn edit_mut(&mut self) -> Option<&mut EditForm> {
+        self.edit.as_mut()
+    }
+
+    /// Save the edit form: a status change first asks in a dialog.
+    // REQ: LLR-0056
+    pub fn save_edit(&mut self) {
+        let Some(form) = &self.edit else { return };
+        if form.status != form.opened.status {
+            self.pending = Some(Pending::SaveStatus {
+                id: form.opened.id.clone(),
+                from: form.opened.status.as_str().to_string(),
+                to: form.status.as_str().to_string(),
+            });
+        } else {
+            self.send_save();
+        }
+    }
+
+    fn send_save(&mut self) {
+        if let Some(form) = self.edit.take() {
+            self.worker.send(Command::Save {
+                update: form.update(),
+                opened: Box::new(form.opened),
+            });
+        }
+    }
+
+    /// Open the form for a new requirement.
+    pub fn begin_new(&mut self) {
+        let kind = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.kinds.first().cloned())
+            .unwrap_or_default();
+        self.new = Some(NewForm {
+            kind,
+            ..Default::default()
+        });
+    }
+
+    /// The open new-requirement form.
+    pub fn new_mut(&mut self) -> Option<&mut NewForm> {
+        self.new.as_mut()
+    }
+
+    /// Create the requirement of the new form as a draft.
+    // REQ: LLR-0056
+    pub fn create(&mut self) {
+        if let Some(form) = self.new.take() {
+            let parent = Some(form.parent.trim().to_string()).filter(|p| !p.is_empty());
+            self.worker.send(Command::Create {
+                kind: form.kind,
+                title: form.title,
+                parent,
+            });
+        }
     }
 
     /// Show the review view.
@@ -165,7 +330,16 @@ impl ReqGuiApp {
             match event {
                 Event::Snapshot(s) => {
                     self.snapshot = Some(s);
-                    self.error = None;
+                    if self.reload_edit {
+                        // After a conflict: reopen the form with the file's
+                        // state and keep the conflict message visible.
+                        self.reload_edit = false;
+                        if let Some(id) = self.selected.clone() {
+                            self.begin_edit(&id);
+                        }
+                    } else {
+                        self.error = None;
+                    }
                     // The selected requirement may have changed: new trace.
                     if let Some(id) = &self.selected {
                         self.worker.send(Command::Trace(id.clone()));
@@ -177,6 +351,17 @@ impl ReqGuiApp {
                     self.error = None;
                 }
                 Event::Decisions(r) => self.report = Some(*r),
+                Event::Created(id) => {
+                    self.info = Some(format!("{id} created as draft"));
+                    self.error = None;
+                    self.selected = Some(id.clone());
+                    self.view = View::Requirement;
+                    self.worker.send(Command::Trace(id));
+                }
+                Event::Conflict(message) => {
+                    self.error = Some(message);
+                    self.reload_edit = true;
+                }
                 Event::Error(e) => self.error = Some(e),
             }
         }
@@ -208,6 +393,9 @@ impl ReqGuiApp {
                     ui.selectable_value(&mut self.view, View::Requirement, "Requirement");
                 }
                 ui.selectable_value(&mut self.view, View::Review, "Review");
+                if ui.button("New requirement").clicked() {
+                    self.begin_new();
+                }
                 if ui.button("Colours").clicked() {
                     self.show_colours = !self.show_colours;
                 }
@@ -219,6 +407,7 @@ impl ReqGuiApp {
             });
         });
         self.colours_window(ui);
+        self.new_window(ui);
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.label("Scanning…");
@@ -343,6 +532,10 @@ impl ReqGuiApp {
                 "Accept anyway",
             ),
             Pending::Reject { name } => (format!("Reject proposal {name}?"), "Reject"),
+            Pending::SaveStatus { id, from, to } => (
+                format!("Change the status of {id} from {from} to {to}?"),
+                "Change status",
+            ),
         };
         let mut decided: Option<bool> = None;
         let modal =
@@ -363,13 +556,122 @@ impl ReqGuiApp {
         }
         if let Some(yes) = decided {
             self.pending = None;
+            if let Pending::SaveStatus { .. } = pending {
+                if yes {
+                    self.send_save();
+                }
+                return;
+            }
             if yes {
                 self.worker.send(match pending {
                     Pending::Confirm { child } => Command::Confirm(child),
                     Pending::Accept { name, stale } => Command::Accept(name, stale),
                     Pending::Reject { name } => Command::Reject(name),
+                    Pending::SaveStatus { .. } => unreachable!("handled above"),
                 });
             }
+        }
+    }
+
+    /// The edit form: fields left, Markdown preview right (LLR-0056).
+    // REQ: LLR-0056
+    fn edit_form(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let mut save = false;
+        let mut cancel = false;
+        let Some(form) = self.edit.as_mut() else {
+            return;
+        };
+        ui.heading(format!("Edit {}", form.opened.id));
+        egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
+            ui.label("Title");
+            ui.text_edit_singleline(&mut form.title);
+            ui.end_row();
+            ui.label("Status");
+            egui::ComboBox::from_id_salt("status")
+                .selected_text(form.status.as_str())
+                .show_ui(ui, |ui| {
+                    use req_engine::RequirementStatus::*;
+                    for st in [Draft, Approved, Deprecated, Rejected] {
+                        ui.selectable_value(&mut form.status, st, st.as_str());
+                    }
+                });
+            ui.end_row();
+            ui.label("Parents");
+            ui.text_edit_singleline(&mut form.parents);
+            ui.end_row();
+        });
+        let _ = s;
+        ui.columns(2, |cols| {
+            cols[0].label("Text (Markdown)");
+            cols[0].add(
+                egui::TextEdit::multiline(&mut form.text)
+                    .code_editor()
+                    .desired_rows(20)
+                    .desired_width(f32::INFINITY),
+            );
+            cols[1].label("Preview");
+            CommonMarkViewer::new().show(&mut cols[1], &mut self.markdown, &form.text);
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                save = true;
+            }
+            if ui.button("Cancel edit").clicked() {
+                cancel = true;
+            }
+            ui.label("Saving changes the file; commit it in your pull request.");
+        });
+        if save {
+            self.save_edit();
+        }
+        if cancel {
+            self.edit = None;
+        }
+    }
+
+    /// The window for a new requirement (created as draft).
+    fn new_window(&mut self, ui: &mut egui::Ui) {
+        let Some(kinds) = self.snapshot.as_ref().map(|s| s.kinds.clone()) else {
+            return;
+        };
+        let mut create = false;
+        let mut close = false;
+        let Some(form) = self.new.as_mut() else {
+            return;
+        };
+        egui::Window::new("New requirement").show(ui.ctx(), |ui| {
+            egui::Grid::new("new").num_columns(2).show(ui, |ui| {
+                ui.label("Kind");
+                egui::ComboBox::from_id_salt("kind")
+                    .selected_text(form.kind.clone())
+                    .show_ui(ui, |ui| {
+                        for k in &kinds {
+                            ui.selectable_value(&mut form.kind, k.clone(), k);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Title");
+                ui.text_edit_singleline(&mut form.title);
+                ui.end_row();
+                ui.label("Parent");
+                ui.text_edit_singleline(&mut form.parent);
+                ui.end_row();
+            });
+            ui.label("New requirements start as draft.");
+            ui.horizontal(|ui| {
+                if ui.button("Create").clicked() {
+                    create = true;
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if create {
+            self.create();
+        }
+        if close {
+            self.new = None;
         }
     }
 
@@ -486,7 +788,16 @@ impl ReqGuiApp {
             ui.label(format!("{id} no longer exists"));
             return;
         };
-        ui.heading(format!("{} {}", req.id, req.title));
+        if self.edit.as_ref().is_some_and(|f| f.opened.id == id) {
+            self.edit_form(ui, s);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.heading(format!("{} {}", req.id, req.title));
+            if self.can_edit(&id) && ui.button("Edit").clicked() {
+                self.begin_edit(&id);
+            }
+        });
         egui::Grid::new("fields").num_columns(2).show(ui, |ui| {
             ui.label("Status");
             ui.label(req.status.as_str());

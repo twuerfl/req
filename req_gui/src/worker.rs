@@ -27,6 +27,19 @@ pub enum Command {
     Reject(String),
     /// Compare with a Git reference: decisions and rule violations.
     Decisions(String),
+    /// Save an edit of `opened` (the requirement as it was when the form
+    /// opened); refused if it changed on disk since (LLR-0056).
+    Save {
+        opened: Box<Requirement>,
+        update: req_engine::RequirementUpdate,
+    },
+    /// Create a draft requirement of a kind (prefix) below an optional
+    /// parent (LLR-0056).
+    Create {
+        kind: String,
+        title: String,
+        parent: Option<String>,
+    },
 }
 
 /// What the worker sends back.
@@ -35,8 +48,13 @@ pub enum Event {
     Snapshot(std::sync::Arc<Snapshot>),
     /// Requirement ID and the engine's trace text (as `req trace` prints it).
     Trace(String, String),
-    /// A confirmation, acceptance or rejection was done.
+    /// A confirmation, acceptance, rejection, save or creation was done.
     Done(String),
+    /// A requirement was created; its ID.
+    Created(String),
+    /// The requirement changed on disk since the form opened: nothing was
+    /// written (LLR-0056).
+    Conflict(String),
     /// Decisions and rule violations against a Git reference.
     Decisions(Box<DecisionReport>),
     Error(String),
@@ -137,26 +155,67 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
             return;
         }
     };
-    while let Ok(command) = inbox.recv() {
+    // Commands taken from the inbox while coalescing refreshes; they run
+    // next, in order — none is dropped.
+    let mut queue: std::collections::VecDeque<Command> = Default::default();
+    loop {
+        let command = match queue.pop_front() {
+            Some(c) => c,
+            None => match inbox.recv() {
+                Ok(c) => c,
+                Err(_) => return,
+            },
+        };
         let reply = match command {
             Command::Refresh => {
-                // Let a burst of file events settle, then refresh once.
+                // Let a burst of file events settle, then refresh once: only
+                // further refreshes are merged into this one.
                 std::thread::sleep(Duration::from_millis(200));
-                let mut traces = Vec::new();
-                for queued in inbox.try_iter() {
-                    if let Command::Trace(id) = queued {
-                        traces.push(id);
-                    }
-                }
-                let mut replies = vec![match snapshot(&engine) {
+                queue.extend(inbox.try_iter().filter(|c| !matches!(c, Command::Refresh)));
+                vec![match snapshot(&engine) {
                     Ok(s) => Event::Snapshot(std::sync::Arc::new(s)),
                     Err(e) => Event::Error(e.to_string()),
-                }];
-                replies.extend(traces.into_iter().map(|id| trace(&engine, id)));
-                replies
+                }]
             }
             Command::Trace(id) => vec![trace(&engine, id)],
             Command::Decisions(reference) => vec![decisions(&engine, reference)],
+            Command::Save { opened, update } => {
+                let mut out = vec![save(&engine, &opened, &update)];
+                out.push(match snapshot(&engine) {
+                    Ok(s) => Event::Snapshot(std::sync::Arc::new(s)),
+                    Err(e) => Event::Error(e.to_string()),
+                });
+                out
+            }
+            Command::Create {
+                kind,
+                title,
+                parent,
+            } => {
+                let created = engine
+                    .kinds()
+                    .parse(&kind)
+                    .ok_or_else(|| format!("unknown kind {kind}"))
+                    .and_then(|k| {
+                        engine
+                            .create_requirement(
+                                k,
+                                &title,
+                                parent.as_deref(),
+                                req_engine::RequirementStatus::Draft,
+                            )
+                            .map_err(|e| e.to_string())
+                    });
+                let mut out = vec![match created {
+                    Ok(r) => Event::Created(r.id),
+                    Err(e) => Event::Error(e),
+                }];
+                out.push(match snapshot(&engine) {
+                    Ok(s) => Event::Snapshot(std::sync::Arc::new(s)),
+                    Err(e) => Event::Error(e.to_string()),
+                });
+                out
+            }
             action => {
                 let done = match action {
                     Command::Confirm(id) => engine.confirm(&id).map(|_| format!("{id} confirmed")),
@@ -184,6 +243,33 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                 return;
             }
         }
+    }
+}
+
+/// Save an edit through `update_requirement`, unless the requirement
+/// changed on disk since the form opened (LLR-0056).
+// REQ: LLR-0056
+fn save(engine: &ReqEngine, opened: &Requirement, update: &req_engine::RequirementUpdate) -> Event {
+    let current = engine
+        .scan(None, false)
+        .and_then(|_| engine.cache().get_requirement(&opened.id));
+    match current {
+        Ok(Some(now))
+            if now.title == opened.title
+                && now.text == opened.text
+                && now.status == opened.status
+                && now.parents() == opened.parents() =>
+        {
+            match engine.update_requirement(&opened.id, update) {
+                Ok(r) => Event::Done(format!("{} saved", r.id)),
+                Err(e) => Event::Error(e.to_string()),
+            }
+        }
+        Ok(_) => Event::Conflict(format!(
+            "{} changed on disk since it was opened: nothing saved, the form is reloaded",
+            opened.id
+        )),
+        Err(e) => Event::Error(e.to_string()),
     }
 }
 
