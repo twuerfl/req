@@ -50,6 +50,19 @@ pub enum FailOn {
     Unapproved,
 }
 
+impl FailOn {
+    /// The engine rule for this option (LLR-0053).
+    fn rule(self) -> req_engine::engine::FailOnRule {
+        use req_engine::engine::FailOnRule;
+        match self {
+            FailOn::Suspect => FailOnRule::Suspect,
+            FailOn::ApprovalWithCode => FailOnRule::ApprovalWithCode,
+            FailOn::Outdated => FailOnRule::Outdated,
+            FailOn::Unapproved => FailOnRule::Unapproved,
+        }
+    }
+}
+
 /// Git host for approval evidence (LLR-0047).
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostArg {
@@ -954,14 +967,8 @@ impl Cli {
     fn cmd_gaps(&self, base: &std::path::Path) -> anyhow::Result<()> {
         let engine = self.fresh_engine(base)?;
         let gaps = engine.gaps_full()?;
-        // Requirements refined downstream are verified there (LLR-0046).
-        let graph = engine.graph()?;
-        let llrs_without_tests: Vec<String> = engine
-            .cache()
-            .get_llrs_without_tests()?
-            .into_iter()
-            .filter(|id| !graph.refined_downstream(id))
-            .collect();
+        // Requirements refined downstream are verified there (LLR-0046, LLR-0053).
+        let llrs_without_tests = engine.requirements_without_tests()?;
 
         if self.format == "json" {
             let mut json = serde_json::to_value(&gaps)?;
@@ -1222,40 +1229,8 @@ impl Cli {
             .filter(|i| i.severity == Severity::Warning)
             .count();
 
-        let mut violations = Vec::new();
-        if fail_on.contains(&FailOn::Suspect) {
-            let suspect = engine.gaps()?.suspect;
-            if !suspect.is_empty() {
-                violations.push(format!("suspect links: {}", suspect.join(", ")));
-            }
-        }
-        // REQ: LLR-0047
-        if fail_on.contains(&FailOn::Unapproved) {
-            let findings = engine.approval_findings()?;
-            if !findings.is_empty() {
-                violations.push(format!("unapproved changes: {}", findings.join("; ")));
-            }
-        }
-        // REQ: LLR-0046
-        if fail_on.contains(&FailOn::Outdated) {
-            let outdated = engine.gaps()?.outdated_link;
-            if !outdated.is_empty() {
-                let list: Vec<String> = outdated
-                    .iter()
-                    .map(|l| format!("{} → {}", l.parent, l.child))
-                    .collect();
-                violations.push(format!("outdated links: {}", list.join(", ")));
-            }
-        }
-        if fail_on.contains(&FailOn::ApprovalWithCode)
-            && let Some(d) = diff.as_ref().filter(|d| d.approval_with_code())
-        {
-            violations.push(format!(
-                "approval with code: {} approved while {} source file(s) changed",
-                d.approvals.join(", "),
-                d.source_files_changed.len()
-            ));
-        }
+        let rules: Vec<req_engine::engine::FailOnRule> = fail_on.iter().map(|r| r.rule()).collect();
+        let violations = engine.rule_violations(&rules, diff.as_ref())?;
 
         if self.format == "json" {
             let report = serde_json::json!({
