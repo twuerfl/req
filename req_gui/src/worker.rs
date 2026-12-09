@@ -59,6 +59,22 @@ pub enum Command {
     },
     /// The impact analysis of a requirement (LLR-0065).
     Impact(String),
+    /// Preview importing a JSON or Markdown file (LLR-0066).
+    ImportPreview { file: PathBuf, format: String },
+    /// Import a JSON or Markdown file (a decision).
+    Import { file: PathBuf, format: String },
+    /// Read the AI suggestions of a file (LLR-0066).
+    LoadSuggestions(PathBuf),
+    /// Import the selected AI suggestions as drafts.
+    ImportAi { file: PathBuf, selected: Vec<usize> },
+    /// Export the requirements (`json`, `markdown`, `ai-context`).
+    Export { format: String, file: PathBuf },
+    /// List the files `req migrate` would rewrite.
+    MigratePreview,
+    /// Rewrite them (after a dialog).
+    Migrate,
+    /// The provenance check.
+    Provenance,
     /// Re-confirm every link, like `req confirm --all` (a decision,
     /// LLR-0065).
     ConfirmAll,
@@ -91,6 +107,21 @@ pub enum Event {
     Conflict(String),
     /// Decisions and rule violations against a Git reference.
     Decisions(Box<DecisionReport>),
+    /// What importing a file would do (LLR-0066).
+    ImportPreview {
+        file: PathBuf,
+        format: String,
+        preview: req_view::ImportPreview,
+    },
+    /// The AI suggestions of a file, one line each (LLR-0066).
+    Suggestions {
+        file: PathBuf,
+        items: Vec<String>,
+    },
+    /// The files `req migrate` would rewrite (LLR-0066).
+    MigratePreview(Vec<PathBuf>),
+    /// The provenance violations, one line each (LLR-0066).
+    Provenance(Vec<String>),
     /// The engine's impact analysis of a requirement (LLR-0065).
     Impact(Box<req_engine::trace::ImpactResult>),
     /// What importing a ReqIF file would do (LLR-0063).
@@ -350,6 +381,54 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                 }]
             }
             Command::Trace(id) => vec![trace(&engine, id)],
+            Command::ImportPreview { file, format } => {
+                vec![match req_view::import_preview(&engine, &file, &format) {
+                    Ok(preview) => Event::ImportPreview {
+                        file,
+                        format,
+                        preview,
+                    },
+                    Err(e) => Event::Error(e.to_string()),
+                }]
+            }
+            Command::LoadSuggestions(file) => {
+                vec![match req_engine::ai_import::load_suggestions(&file) {
+                    Ok(sg) => Event::Suggestions {
+                        items: sg
+                            .suggestions
+                            .iter()
+                            .map(|s| {
+                                let parent = s
+                                    .parent
+                                    .as_deref()
+                                    .map_or(String::new(), |p| format!(" below {p}"));
+                                format!("{} \"{}\"{parent}", s.req_type.to_uppercase(), s.title)
+                            })
+                            .collect(),
+                        file,
+                    },
+                    Err(e) => Event::Error(e.to_string()),
+                }]
+            }
+            Command::MigratePreview => vec![match engine.migrate(true) {
+                Ok(r) => Event::MigratePreview(r.migrated),
+                Err(e) => Event::Error(e.to_string()),
+            }],
+            Command::Provenance => vec![match engine.check_provenance() {
+                Ok(v) => Event::Provenance(
+                    v.iter()
+                        .map(|p| {
+                            let id = if p.req_id.is_empty() {
+                                "?"
+                            } else {
+                                p.req_id.as_str()
+                            };
+                            format!("{id}: {} ({})", p.reason, p.file)
+                        })
+                        .collect(),
+                ),
+                Err(e) => Event::Error(e.to_string()),
+            }],
             Command::Impact(id) => vec![match engine.impact(&id) {
                 Ok(r) => Event::Impact(Box::new(r)),
                 Err(e) => Event::Error(e.to_string()),
@@ -444,6 +523,49 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                         req_reqif::export(&engine, &file, mapping.as_deref())
                             .map(|n| format!("exported {n} requirements to {}", file.display()))
                     }
+                    Command::Import { file, format } => {
+                        engine.import(&file, &format, None).map(|r| {
+                            format!("imported {} requirements from {}", r.len(), file.display())
+                        })
+                    }
+                    Command::ImportAi { file, selected } => {
+                        req_engine::ai_import::load_suggestions(&file)
+                            .and_then(|mut sg| {
+                                let all = std::mem::take(&mut sg.suggestions);
+                                sg.suggestions = all
+                                    .into_iter()
+                                    .enumerate()
+                                    .filter(|(i, _)| selected.contains(i))
+                                    .map(|(_, s)| s)
+                                    .collect();
+                                engine.import_ai(
+                                    sg,
+                                    req_engine::ai_import::ImportOptions {
+                                        source_path: Some(file.clone()),
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .map(|r| {
+                                let mut m =
+                                    format!("imported {} suggestion(s) as draft", r.imported.len());
+                                if !r.skipped.is_empty() || !r.errors.is_empty() {
+                                    m.push_str(&format!(
+                                        "; {} skipped, {} error(s)",
+                                        r.skipped.len(),
+                                        r.errors.len()
+                                    ));
+                                }
+                                m
+                            })
+                    }
+                    Command::Export { format, file } => engine
+                        .export(&format, None)
+                        .and_then(|text| std::fs::write(&file, text).map_err(Into::into))
+                        .map(|_| format!("exported {format} to {}", file.display())),
+                    Command::Migrate => engine
+                        .migrate(false)
+                        .map(|r| format!("migrated {} file(s)", r.migrated.len())),
                     Command::ConfirmAll => engine
                         .confirm_all()
                         .map(|ids| format!("confirmed {} requirement(s)", ids.len())),
