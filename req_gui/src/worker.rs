@@ -33,6 +33,12 @@ pub enum Command {
         opened: Box<Requirement>,
         update: req_engine::RequirementUpdate,
     },
+    /// Pull one upstream or all (a decision, LLR-0057).
+    Pull(Option<String>),
+    /// Collect one downstream bundle or all (a decision, LLR-0057).
+    Collect(Option<String>),
+    /// Write the trace bundle for the level above (LLR-0057).
+    Publish,
     /// Create a draft requirement of a kind (prefix) below an optional
     /// parent (LLR-0056).
     Create {
@@ -99,6 +105,16 @@ pub struct Snapshot {
     pub suspect_links: Vec<SuspectLink>,
     /// Open proposals with their previews (LLR-0055).
     pub proposals: Vec<ProposalItem>,
+    /// Configured upstream IDs and the pulled baselines (LLR-0057).
+    pub upstream_ids: Vec<String>,
+    pub upstreams: Vec<req_engine::upstream::LockedUpstream>,
+    /// Configured downstream IDs and the collected bundles (LLR-0057).
+    pub downstream_ids: Vec<String>,
+    pub downstreams: Vec<req_engine::downstream::LockedDownstream>,
+    /// Coverage across levels; `None` without collected bundles.
+    pub deep: Option<req_engine::DeepSummary>,
+    /// Approval findings of the committed bundle (LLR-0047).
+    pub approval_findings: Vec<String>,
     /// Kind prefixes in the project's order (e.g. HLR, LLR, TST).
     pub kinds: Vec<String>,
 }
@@ -225,6 +241,27 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                     Command::Reject(name) => engine
                         .reject_proposal(&name)
                         .map(|p| format!("{name} rejected: {} unchanged", p.target)),
+                    Command::Pull(id) => engine.pull(id.as_deref(), false).map(|r| {
+                        let ids: Vec<String> = r.iter().map(|p| p.id.clone()).collect();
+                        format!("pulled {}", ids.join(", "))
+                    }),
+                    Command::Collect(id) => engine.collect(id.as_deref()).map(|r| {
+                        let ids: Vec<String> = r.iter().map(|c| c.id.clone()).collect();
+                        format!("collected {}", ids.join(", "))
+                    }),
+                    Command::Publish => engine
+                        .publish(&req_engine::bundle::PublishOptions::default())
+                        .map(|r| {
+                            let path = r.path.strip_prefix(&engine.base).unwrap_or(&r.path);
+                            if r.unchanged {
+                                format!("bundle {} unchanged", path.display())
+                            } else {
+                                format!(
+                                    "bundle {} written: ready to commit (the GUI does not commit)",
+                                    path.display()
+                                )
+                            }
+                        }),
                     _ => unreachable!("handled above"),
                 };
                 let mut out = vec![match done {
@@ -323,6 +360,22 @@ fn snapshot(engine: &ReqEngine) -> req_engine::Result<Snapshot> {
         issues: engine.validate()?,
         fulfilment: engine.fulfilment()?,
         suspect_links: suspect_links(engine)?,
+        upstream_ids: engine
+            .config
+            .upstreams()?
+            .iter()
+            .map(|u| u.id.clone())
+            .collect(),
+        upstreams: req_engine::upstream::read_lock(&engine.base)?.upstream,
+        downstream_ids: engine
+            .config
+            .downstreams()?
+            .iter()
+            .map(|d| d.id.clone())
+            .collect(),
+        downstreams: req_engine::downstream::read_lock(&engine.base)?.downstream,
+        deep: engine.deep_summary()?,
+        approval_findings: engine.approval_findings()?,
         proposals: engine
             .proposals()?
             .into_iter()
