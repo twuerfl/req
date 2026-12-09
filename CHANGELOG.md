@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — pre-release (2026-12-09)
 
 - `req-gui` imports and exports ReqIF (full variant): *Import ReqIF…* shows
   the new and changed requirements in a dialog before importing; files are
