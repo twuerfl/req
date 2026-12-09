@@ -6,5 +6,7 @@ source_dirs = [
     "req_engine/src",
     "req_cli/src",
     "req_mcp/src",
+    "req_host/src",
+    "req_gui/src",
     "tests",
 ]
