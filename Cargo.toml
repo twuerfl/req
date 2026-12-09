@@ -18,6 +18,7 @@ members = [
     "req_engine",
     "req_mcp",
     "req_host",
+    "req_gui",
 ]
 exclude = [
     "tests/fixtures/coverage_fixture",
@@ -39,6 +40,8 @@ req_lib = { path = "req_lib" }
 req_cli = { package = "req-trace", path = "req_cli" }
 req_mcp = { path = "req_mcp" }
 req_host = { path = "req_host" }
+req_gui = { path = "req_gui" }
+egui_kittest = { version = "0.38", features = ["eframe"] }
 rmcp = { version = "1.2", features = ["server", "macros"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = "1"
