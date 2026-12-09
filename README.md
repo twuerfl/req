@@ -42,7 +42,8 @@ The demo is scripted in [`demo/demo.sh`](demo/demo.sh); run it yourself with
 
 ## Installation
 
-Pre-built binaries for Linux and Windows (x86_64) are attached to the
+Pre-built binaries (`req`, `req-mcp-server`, `req-gui`) for Linux and
+Windows (x86_64) are attached to the
 [releases](https://github.com/twuerfl/req/releases); see the
 [changelog](CHANGELOG.md) for the variants and what the `full` variant needs.
 From [crates.io](https://crates.io/crates/req-trace) (builds `req` and needs Rust):
@@ -98,7 +99,23 @@ req trace LLR-0001
 
 # 6. Find gaps
 req gaps
+
+# 7. Or browse, review and edit in the window
+req-gui
 ```
+
+---
+
+## Graphical Interface
+
+`req-gui` shows the requirement tree coloured by fulfilment, reviews suspect
+links and change proposals (for example from an AI assistant) as diffs, edits
+requirements and pulls, collects and publishes across repositories — every
+decision behind a dialog, and nothing committed without you.
+
+![req-gui review: suspect links and an AI change proposal as diffs, with the decision report](docs/images/gui-review.png)
+
+See [docs/gui.md](docs/gui.md).
 
 ---
 

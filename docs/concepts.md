@@ -106,6 +106,21 @@ and unqualified IDs keep working. References to other namespaces (e.g.
 known. With a `project_id`, exports (JSON, Markdown, AI context, ReqIF) write
 every local ID qualified; importing them again yields the local IDs.
 
+## Fulfilment
+
+Every requirement has one fulfilment state, with the reasons that lead to it
+(`req_list` via MCP, the colours of [`req-gui`](gui.md)):
+
+| State | Meaning |
+| --- | --- |
+| `fulfilled` | everything its kind expects is there: children (HLR), code and a verifying test (LLR), a verifying test of itself or its parent (TST) |
+| `partial` | something is there, something is missing or must be reviewed — e.g. code without test, a suspect or unconfirmed parent link, or `draft` |
+| `missing` | nothing of what its kind expects is there |
+| `retired` | `deprecated` or `rejected`; expects nothing |
+
+A requirement refined in a downstream repository is judged by its coverage
+across levels.
+
 ## Suspect Links
 
 When a child is created or imported, `req` records the content hash of each

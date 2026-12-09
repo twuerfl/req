@@ -1,6 +1,6 @@
 [package]
 name = "req_gui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Graphical user interface for req, the git-native requirement traceability tool"
 license = "MIT OR Apache-2.0"
@@ -14,11 +14,11 @@ path = "src/main.rs"
 name = "req_gui"
 
 [dependencies]
-req_engine = { path = "../req_engine", version = "0.1.0" }
+req_engine = { path = "../req_engine", version = "0.2.0" }
 eframe = "0.38"
 egui = "0.38"
 egui_commonmark = "0.27"
 notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-req_view = { path = "../req_view", version = "0.1.0" }
+req_view = { path = "../req_view", version = "0.2.0" }

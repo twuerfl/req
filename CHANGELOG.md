@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — pre-release (2026-12-09)
 
 ### Graphical interface `req-gui`
 - Requirement tree, detail with rendered Markdown and trace, dashboard with
