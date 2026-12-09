@@ -34,8 +34,10 @@ The demo is scripted in [`demo/demo.sh`](demo/demo.sh); run it yourself with
   Strict mode (`--strict`) exits non-zero on any warning for CI enforcement.
 - **ReqIF Interoperability** — Import/export for DOORS and Polarion via the ReqIF adapter.
 - **Modular Qualified Architecture** — `req_lib` (qualified kernel) / `req_engine`
-  (qualified business logic) / `req_cli` / `req_mcp` / `req_host` (Git host adapters,
-  the only network access) separation minimises certification scope.
+  (qualified business logic) / `req_cli` / `req_mcp` / `req_gui` / `req_view` /
+  `req_reqif` (ReqIF via Python) / `req_host` (Git host adapters, the only network
+  access) separation minimises certification scope; the qualified core has no
+  Python binding and no network access.
 - **Single Binary** — Written in Rust. Fast, offline-capable, no runtime dependencies.
 
 ---

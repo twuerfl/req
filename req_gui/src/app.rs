@@ -33,6 +33,13 @@ pub enum Pending {
     },
     /// Write the trace bundle for the level above (LLR-0057).
     Publish,
+    /// Import a ReqIF file after its preview (LLR-0063).
+    #[cfg(feature = "reqif")]
+    ReqifImport {
+        file: PathBuf,
+        mapping: Option<PathBuf>,
+        preview: req_reqif::ImportPreview,
+    },
     /// Save an edit that changes the status (LLR-0056).
     SaveStatus {
         id: String,
@@ -91,6 +98,15 @@ impl EditForm {
     }
 }
 
+/// The ReqIF window: import or export, file and optional mapping (LLR-0063).
+#[cfg(feature = "reqif")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReqifForm {
+    pub export: bool,
+    pub file: Option<PathBuf>,
+    pub mapping: Option<PathBuf>,
+}
+
 /// The fields of a new requirement (LLR-0056).
 #[derive(Debug, Clone, Default)]
 pub struct NewForm {
@@ -122,6 +138,8 @@ pub struct ReqGuiApp {
     new: Option<NewForm>,
     /// After a conflict: reopen the form from the next snapshot.
     reload_edit: bool,
+    #[cfg(feature = "reqif")]
+    reqif: Option<ReqifForm>,
 }
 
 impl ReqGuiApp {
@@ -169,6 +187,8 @@ impl ReqGuiApp {
             edit: None,
             new: None,
             reload_edit: false,
+            #[cfg(feature = "reqif")]
+            reqif: None,
         }
     }
 
@@ -281,6 +301,22 @@ impl ReqGuiApp {
         }
     }
 
+    /// Open the ReqIF window for import (`false`) or export (`true`).
+    #[cfg(feature = "reqif")]
+    pub fn open_reqif(&mut self, export: bool) {
+        self.reqif = Some(ReqifForm {
+            export,
+            file: None,
+            mapping: None,
+        });
+    }
+
+    /// The open ReqIF window, for setting the files.
+    #[cfg(feature = "reqif")]
+    pub fn reqif_mut(&mut self) -> Option<&mut ReqifForm> {
+        self.reqif.as_mut()
+    }
+
     /// Show the multi-repository view.
     pub fn show_repositories(&mut self) {
         self.view = View::Repositories;
@@ -367,6 +403,18 @@ impl ReqGuiApp {
                     self.error = None;
                 }
                 Event::Decisions(r) => self.report = Some(*r),
+                #[cfg(feature = "reqif")]
+                Event::ReqifPreview {
+                    file,
+                    mapping,
+                    preview,
+                } => {
+                    self.pending = Some(Pending::ReqifImport {
+                        file,
+                        mapping,
+                        preview,
+                    });
+                }
                 Event::Created(id) => {
                     self.info = Some(format!("{id} created as draft"));
                     self.error = None;
@@ -419,6 +467,15 @@ impl ReqGuiApp {
                 if ui.button("New requirement").clicked() {
                     self.begin_new();
                 }
+                #[cfg(feature = "reqif")]
+                {
+                    if ui.button("Import ReqIF…").clicked() {
+                        self.open_reqif(false);
+                    }
+                    if ui.button("Export ReqIF…").clicked() {
+                        self.open_reqif(true);
+                    }
+                }
                 if ui.button("Colours").clicked() {
                     self.show_colours = !self.show_colours;
                 }
@@ -431,6 +488,8 @@ impl ReqGuiApp {
         });
         self.colours_window(ui);
         self.new_window(ui);
+        #[cfg(feature = "reqif")]
+        self.reqif_window(ui);
         let Some(snapshot) = self.snapshot.clone() else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.label("Scanning…");
@@ -651,6 +710,25 @@ impl ReqGuiApp {
                 "Write the trace bundle for the level above?".to_string(),
                 "Publish",
             ),
+            #[cfg(feature = "reqif")]
+            Pending::ReqifImport { file, preview, .. } => {
+                let list = |ids: &[String]| {
+                    if ids.is_empty() {
+                        "none".to_string()
+                    } else {
+                        ids.join(", ")
+                    }
+                };
+                (
+                    format!(
+                        "Import {}? New: {}. Changed: {}.",
+                        file.display(),
+                        list(&preview.new),
+                        list(&preview.changed)
+                    ),
+                    "Import",
+                )
+            }
             Pending::SaveStatus { id, from, to } => (
                 format!("Change the status of {id} from {from} to {to}?"),
                 "Change status",
@@ -689,6 +767,10 @@ impl ReqGuiApp {
                     Pending::Pull { id } => Command::Pull(id),
                     Pending::Collect { id } => Command::Collect(id),
                     Pending::Publish => Command::Publish,
+                    #[cfg(feature = "reqif")]
+                    Pending::ReqifImport { file, mapping, .. } => {
+                        Command::ReqifImport { file, mapping }
+                    }
                     Pending::SaveStatus { .. } => unreachable!("handled above"),
                 });
             }
@@ -748,6 +830,79 @@ impl ReqGuiApp {
         }
         if cancel {
             self.edit = None;
+        }
+    }
+
+    /// The ReqIF window: files chosen in the native file dialog; import
+    /// asks for a preview first, export writes the chosen file (LLR-0063).
+    #[cfg(feature = "reqif")]
+    // REQ: LLR-0063
+    fn reqif_window(&mut self, ui: &mut egui::Ui) {
+        let mut run = false;
+        let mut close = false;
+        let Some(form) = self.reqif.as_mut() else {
+            return;
+        };
+        let title = if form.export {
+            "Export ReqIF"
+        } else {
+            "Import ReqIF"
+        };
+        let shown = |p: &Option<PathBuf>| {
+            p.as_ref()
+                .map_or("(none)".to_string(), |p| p.display().to_string())
+        };
+        egui::Window::new(title).show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!("ReqIF file: {}", shown(&form.file)));
+                if ui.button("Choose…").clicked() {
+                    let dialog = rfd::FileDialog::new().add_filter("ReqIF", &["reqif", "reqifz"]);
+                    let chosen = if form.export {
+                        dialog.set_file_name("requirements.reqif").save_file()
+                    } else {
+                        dialog.pick_file()
+                    };
+                    if chosen.is_some() {
+                        form.file = chosen;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(format!("Mapping (optional): {}", shown(&form.mapping)));
+                if ui.button("Choose mapping…").clicked()
+                    && let Some(m) = rfd::FileDialog::new()
+                        .add_filter("YAML", &["yaml", "yml"])
+                        .pick_file()
+                {
+                    form.mapping = Some(m);
+                }
+                if form.mapping.is_some() && ui.button("Clear").clicked() {
+                    form.mapping = None;
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = if form.export { "Export" } else { "Import…" };
+                if ui
+                    .add_enabled(form.file.is_some(), egui::Button::new(label))
+                    .clicked()
+                {
+                    run = true;
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if run && let Some(form) = self.reqif.take() {
+            let (file, mapping) = (form.file.expect("enabled only with a file"), form.mapping);
+            self.worker.send(if form.export {
+                Command::ReqifExport { file, mapping }
+            } else {
+                Command::ReqifPreview { file, mapping }
+            });
+        }
+        if close {
+            self.reqif = None;
         }
     }
 

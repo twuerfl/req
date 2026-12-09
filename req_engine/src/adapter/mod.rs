@@ -33,10 +33,5 @@ pub mod markdown;
 /// JSON adapter — for AI integration and CI pipelines
 pub mod json;
 
-/// ReqIF adapter — for DOORS/Polarion interoperability (optional feature).
-/// The struct is always compiled; the PyO3-dependent methods are gated inside.
-pub mod reqif;
-
 pub use json::JsonAdapter;
 pub use markdown::MarkdownAdapter;
-pub use reqif::ReqIfAdapter;

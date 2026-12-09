@@ -7,8 +7,8 @@
 //! TC-006 (TST-0012) and TC-001/TC-002 (TST-0034) are gated on `#[cfg(feature = "reqif")]`.
 
 use req_engine::adapter::RequirementAdapter;
-use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
 use req_engine::{RequirementStatus, RequirementType};
+use req_reqif::{ReqIfAdapter, ReqIfMapping};
 use std::path::Path;
 
 // ── TC-001 — can_handle accepts ReqIF extensions ──────────────────────────

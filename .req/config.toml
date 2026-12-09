@@ -9,5 +9,6 @@ source_dirs = [
     "req_host/src",
     "req_gui/src",
     "req_view/src",
+    "req_reqif/src",
     "tests",
 ]

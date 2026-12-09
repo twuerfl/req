@@ -34,15 +34,11 @@ blake3 = "1.0"
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
 
-# ReqIF support (optional, requires Python + reqif package)
-pyo3 = { version = "0.24", features = ["auto-initialize"], optional = true }
-
 # Git integration (optional, for author independence check)
 git2 = { version = "0.20", optional = true }
 
 [features]
 default = []
-reqif = ["pyo3"]
 git = ["git2"]
 
 [dev-dependencies]

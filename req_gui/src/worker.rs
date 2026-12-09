@@ -39,6 +39,24 @@ pub enum Command {
     Collect(Option<String>),
     /// Write the trace bundle for the level above (LLR-0057).
     Publish,
+    /// Preview importing a ReqIF file (LLR-0063).
+    #[cfg(feature = "reqif")]
+    ReqifPreview {
+        file: PathBuf,
+        mapping: Option<PathBuf>,
+    },
+    /// Import a ReqIF file (a decision, after the preview's dialog).
+    #[cfg(feature = "reqif")]
+    ReqifImport {
+        file: PathBuf,
+        mapping: Option<PathBuf>,
+    },
+    /// Export every local requirement to a ReqIF file.
+    #[cfg(feature = "reqif")]
+    ReqifExport {
+        file: PathBuf,
+        mapping: Option<PathBuf>,
+    },
     /// Create a draft requirement of a kind (prefix) below an optional
     /// parent (LLR-0056).
     Create {
@@ -63,6 +81,13 @@ pub enum Event {
     Conflict(String),
     /// Decisions and rule violations against a Git reference.
     Decisions(Box<DecisionReport>),
+    /// What importing a ReqIF file would do (LLR-0063).
+    #[cfg(feature = "reqif")]
+    ReqifPreview {
+        file: PathBuf,
+        mapping: Option<PathBuf>,
+        preview: req_reqif::ImportPreview,
+    },
     Error(String),
 }
 
@@ -195,6 +220,19 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
             }
             Command::Trace(id) => vec![trace(&engine, id)],
             Command::Decisions(reference) => vec![decisions(&engine, reference)],
+            #[cfg(feature = "reqif")]
+            Command::ReqifPreview { file, mapping } => {
+                vec![
+                    match req_reqif::preview(&engine, &file, mapping.as_deref()) {
+                        Ok(preview) => Event::ReqifPreview {
+                            file,
+                            mapping,
+                            preview,
+                        },
+                        Err(e) => Event::Error(e.to_string()),
+                    },
+                ]
+            }
             Command::Save { opened, update } => {
                 let mut out = vec![save(&engine, &opened, &update)];
                 out.push(match snapshot(&engine) {
@@ -241,6 +279,17 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                     Command::Reject(name) => engine
                         .reject_proposal(&name)
                         .map(|p| format!("{name} rejected: {} unchanged", p.target)),
+                    #[cfg(feature = "reqif")]
+                    Command::ReqifImport { file, mapping } => {
+                        req_reqif::import(&engine, &file, mapping.as_deref(), None).map(|r| {
+                            format!("imported {} requirements from {}", r.len(), file.display())
+                        })
+                    }
+                    #[cfg(feature = "reqif")]
+                    Command::ReqifExport { file, mapping } => {
+                        req_reqif::export(&engine, &file, mapping.as_deref())
+                            .map(|n| format!("exported {n} requirements to {}", file.display()))
+                    }
                     Command::Pull(id) => engine.pull(id.as_deref(), false).map(|r| {
                         let ids: Vec<String> = r.iter().map(|p| p.id.clone()).collect();
                         format!("pulled {}", ids.join(", "))

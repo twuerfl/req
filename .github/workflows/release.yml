@@ -52,7 +52,7 @@ jobs:
           if [ "${{ matrix.variant }}" = full ]; then
             cargo build --release -p req-trace --features reqif,req_engine/git
             cargo build --release -p req_mcp --features req_engine/git
-            cargo build --release -p req_gui
+            cargo build --release -p req_gui --features reqif
           else
             cargo build --release -p req-trace -p req_mcp -p req_gui
           fi

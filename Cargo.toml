@@ -20,6 +20,7 @@ members = [
     "req_host",
     "req_gui",
     "req_view",
+    "req_reqif",
 ]
 exclude = [
     "tests/fixtures/coverage_fixture",
@@ -29,9 +30,11 @@ exclude = [
 # Needed so the `git` / `reqif` features below can forward to the members.
 req_engine = { path = "req_engine" }
 req_cli = { package = "req-trace", path = "req_cli" }
+req_reqif = { path = "req_reqif" }
+req_gui = { path = "req_gui" }
 
 [features]
-reqif = ["req_engine/reqif", "req_cli/reqif"]
+reqif = ["req_reqif/reqif", "req_cli/reqif", "req_gui/reqif"]
 git = ["req_engine/git"]
 
 [dev-dependencies]
@@ -43,6 +46,7 @@ req_mcp = { path = "req_mcp" }
 req_host = { path = "req_host" }
 req_gui = { path = "req_gui" }
 req_view = { path = "req_view" }
+req_reqif = { path = "req_reqif" }
 egui_kittest = { version = "0.38", features = ["eframe"] }
 rmcp = { version = "1.2", features = ["server", "macros"] }
 chrono = { version = "0.4", features = ["serde"] }

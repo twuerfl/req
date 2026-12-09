@@ -83,7 +83,7 @@ cargo install --path req_mcp      # req-mcp-server
 
 ### Workspace Structure
 
-The repository is a Cargo workspace with seven crates (HLR-0013):
+The repository is a Cargo workspace with eight crates (HLR-0013):
 
 ```
 req_lib/src/          # QUALIFIED kernel — pure types, no I/O, #![forbid(unsafe_code)]
@@ -111,8 +111,7 @@ req_engine/src/       # QUALIFIED business logic — all engine operations
 └── adapter/
     ├── mod.rs        # RequirementAdapter trait
     ├── markdown.rs   # Markdown adapter
-    ├── json.rs       # JSON / AI-context adapter
-    └── reqif.rs      # ReqIF adapter (optional feature)
+    └── json.rs       # JSON / AI-context adapter
 
 req_cli/src/          # NOT qualified — presentation layer only
 ├── main.rs           # Binary entry point (built as `req`)
@@ -133,6 +132,11 @@ req_host/src/         # NOT qualified — Git host adapters (LLR-0047)
 req_view/src/         # NOT qualified — shared presentation (LLR-0060)
 └── lib.rs            # diffs of requirement changes (proposals, suspect links)
 
+req_reqif/src/        # NOT qualified — ReqIF via Python/PyO3 (LLR-0009, LLR-0063)
+├── lib.rs            # mapping, import preview, import, export
+├── adapter.rs        # ReqIF adapter (Python bridge with feature `reqif`)
+└── reqif_bridge.py   # embedded Python bridge to the `reqif` package
+
 req_gui/src/          # NOT qualified — window application `req-gui` (HLR-0018)
 ├── main.rs           # eframe entry point
 ├── app.rs            # views, dialogs for decisions
@@ -140,7 +144,7 @@ req_gui/src/          # NOT qualified — window application `req-gui` (HLR-0018
 └── colours.rs        # fulfilment colours, stored per user
 ```
 
-**Qualification boundary:** `req_lib` + `req_engine` are the qualified components under ISO 26262 / DO-178C tool qualification. `req_cli`, `req_mcp`, `req_host`, `req_view` and `req_gui` are explicitly outside this scope.
+**Qualification boundary:** `req_lib` + `req_engine` are the qualified components under ISO 26262 / DO-178C tool qualification. `req_cli`, `req_mcp`, `req_host`, `req_view`, `req_reqif` and `req_gui` are explicitly outside this scope; the qualified core contains no Python binding.
 
 **Dependency direction:** `req_cli` → `req_engine` → `req_lib`. `req_mcp` → `req_engine` → `req_lib`. `req_cli` → `req_host` → `req_engine`. `req_gui` → `req_view` → `req_engine` (and `req_cli`, `req_mcp` → `req_view`). No reverse dependencies.
 

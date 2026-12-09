@@ -22,3 +22,11 @@ notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 req_view = { path = "../req_view", version = "0.2.0" }
+# ReqIF import/export (feature `reqif`; needs Python) and the native file
+# dialog for choosing the files (LLR-0063)
+req_reqif = { path = "../req_reqif", version = "0.2.0", optional = true }
+rfd = { version = "0.18", optional = true }
+
+[features]
+default = []
+reqif = ["dep:req_reqif", "req_reqif/reqif", "dep:rfd"]

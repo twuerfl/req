@@ -9,7 +9,7 @@ Parent links are exchanged as SPEC-RELATIONs (source = child, target = parent)
 whose SPEC-RELATION-TYPE has the LONG-NAME given as `relation_name`.
 
 All mapping to requirement fields (ID, title, status, type) happens on the
-Rust side (req_engine::adapter::reqif). Tested against reqif == 0.1.1.
+Rust side (req_reqif::adapter). Tested against reqif == 0.1.1.
 """
 
 import os
