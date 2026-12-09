@@ -291,6 +291,7 @@ fn broken_chains_are_rejected() {
 /// TC-0049-03 — outdated baselines and links are reported until the
 /// downstream catches up.
 // VERIFIES: LLR-0046
+// VERIFIES: LLR-0053
 #[test]
 fn outdated_baselines_and_links() {
     let tmp = TempDir::new().unwrap();
@@ -354,6 +355,11 @@ fn outdated_baselines_and_links() {
     let gaps = engine(&sys).gaps().unwrap();
     assert_eq!(gaps.outdated_link.len(), 1);
     assert_eq!(gaps.outdated_link[0].child, "COMP:LLR-0001");
+    // The engine evaluates `--fail-on outdated` the same way (LLR-0053, TC-0057-02).
+    let v = engine(&sys)
+        .rule_violations(&[req_engine::engine::FailOnRule::Outdated], None)
+        .unwrap();
+    assert_eq!(v, ["outdated links: HLR-0001 → COMP:LLR-0001"]);
     let (ok, out) = run(&sys, &["check", "--fail-on", "outdated"]);
     assert!(
         !ok && out.contains("outdated links: HLR-0001 → COMP:LLR-0001"),
@@ -373,6 +379,7 @@ fn outdated_baselines_and_links() {
 
 /// TC-0049-04 — coverage across levels with paths and reasons.
 // VERIFIES: LLR-0046
+// VERIFIES: LLR-0053
 #[test]
 fn coverage_across_levels() {
     let tmp = TempDir::new().unwrap();
@@ -464,7 +471,20 @@ fn coverage_across_levels() {
     publish(&leaf);
     link_down(&mid, "LEAF");
     commit_all(&mid);
+    // Without tests until the refinement is collected (LLR-0053, TC-0057-01).
+    assert!(
+        engine(&mid)
+            .requirements_without_tests()
+            .unwrap()
+            .contains(&low)
+    );
     collect(&mid);
+    assert!(
+        !engine(&mid)
+            .requirements_without_tests()
+            .unwrap()
+            .contains(&low)
+    );
     let gaps = engine(&mid).gaps().unwrap();
     assert!(gaps.llr_without_code.is_empty(), "{gaps:?}");
     let (_, out) = run(&mid, &["gaps"]);

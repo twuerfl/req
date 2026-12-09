@@ -201,6 +201,109 @@ pub fn set_parent_hashes_in_content(content: &str, req: &Requirement) -> Result<
     Ok(out.join(nl))
 }
 
+/// Which fields of a requirement [`update_fields_in_content`] rewrites.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChangedFields {
+    pub title: bool,
+    pub text: bool,
+    pub status: bool,
+    pub parents: bool,
+}
+
+/// Rewrite only the changed fields of a requirement file (LLR-0052): the
+/// `title:`, `status:` and `parent:` lines of the frontmatter and the text
+/// after it. Every other line, unknown fields included, and the line
+/// endings stay as they are. Parent hashes are set separately with
+/// [`set_parent_hashes_in_content`].
+// REQ: LLR-0052
+pub fn update_fields_in_content(
+    content: &str,
+    req: &Requirement,
+    changed: ChangedFields,
+) -> Result<String> {
+    let nl = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut lines: Vec<String> = content.split(nl).map(str::to_string).collect();
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return Err(Error::Parse("No YAML frontmatter found".to_string()));
+    }
+    let frontmatter_end = |lines: &[String]| {
+        lines
+            .iter()
+            .skip(1)
+            .position(|l| l.trim_end() == "---")
+            .map(|i| i + 1)
+            .ok_or_else(|| Error::Parse("Unclosed YAML frontmatter".to_string()))
+    };
+    // Replace a top-level field (with its indented continuation lines) by
+    // `new`, or insert `new` after the first of `after` that exists.
+    let set_field = |lines: &mut Vec<String>, key: &str, new: Option<String>, after: &[&str]| {
+        let end = frontmatter_end(lines)?;
+        let start = (1..end).find(|&i| lines[i].starts_with(&format!("{key}:")));
+        match start {
+            Some(start) => {
+                let mut stop = start + 1;
+                while stop < end && (lines[stop].starts_with(' ') || lines[stop].starts_with('\t'))
+                {
+                    stop += 1;
+                }
+                lines.drain(start..stop);
+                if let Some(line) = new {
+                    lines.insert(start, line);
+                }
+            }
+            None => {
+                if let Some(line) = new {
+                    let at = after
+                        .iter()
+                        .find_map(|k| (1..end).find(|&i| lines[i].starts_with(&format!("{k}:"))))
+                        .map_or(end, |i| i + 1);
+                    lines.insert(at, line);
+                }
+            }
+        }
+        Ok::<(), Error>(())
+    };
+    if changed.title {
+        set_field(
+            &mut lines,
+            "title",
+            Some(format!("title: {}", yaml_quoted(&req.title))),
+            &["type", "id"],
+        )?;
+    }
+    if changed.status {
+        set_field(
+            &mut lines,
+            "status",
+            Some(format!("status: {}", req.status.as_str())),
+            &["title", "type"],
+        )?;
+    }
+    if changed.parents {
+        set_field(
+            &mut lines,
+            "parent",
+            parent_line(req),
+            &["tool_version", "status"],
+        )?;
+    }
+    if changed.text {
+        let end = frontmatter_end(&lines)?;
+        lines.truncate(end + 1);
+        lines.push(String::new());
+        let text = req.text.trim();
+        if !text.is_empty() {
+            lines.extend(text.lines().map(str::to_string));
+            lines.push(String::new());
+        }
+    }
+    Ok(lines.join(nl))
+}
+
 /// Set `tool_version` in the frontmatter of a requirement file to the
 /// running tool's version (LLR-0013): replaces an existing line, otherwise
 /// inserts one after `status:` (or before the closing `---`). Line endings

@@ -585,6 +585,136 @@ impl ReqEngine {
             .collect()
     }
 
+    /// Change title, text, status and/or parents of an existing local
+    /// requirement (LLR-0052). Only the changed fields of its file are
+    /// rewritten; new parents get their hash recorded, kept parents keep
+    /// theirs (a suspect link stays suspect), removed parents lose theirs.
+    /// Status changes follow the lifecycle `draft → approved | rejected`,
+    /// `approved → deprecated | rejected`. Not offered through MCP: it is
+    /// meant for people (LLR-0048).
+    // REQ: LLR-0052
+    pub fn update_requirement(&self, id: &str, update: &RequirementUpdate) -> Result<Requirement> {
+        use crate::adapter::markdown::{
+            ChangedFields, set_parent_hashes_in_content, set_tool_version_in_content,
+            update_fields_in_content,
+        };
+        let id = self.local_id(id);
+        self.ensure_local(&id)?;
+        self.load_requirements_from_disk()?;
+        let old = self
+            .cache
+            .get_requirement(&id)?
+            .ok_or_else(|| Error::RequirementNotFound(id.clone()))?;
+        let mut new = old.clone();
+        let mut changed = ChangedFields::default();
+
+        if let Some(title) = update.title.as_deref().map(str::trim)
+            && title != old.title
+        {
+            if title.is_empty() {
+                return Err(Error::Config(format!("{id}: the title must not be empty")));
+            }
+            new.title = title.to_string();
+            changed.title = true;
+        }
+        if let Some(text) = update.text.as_deref().map(str::trim)
+            && text != old.text.trim()
+        {
+            new.text = text.to_string();
+            changed.text = true;
+        }
+        if let Some(status) = update.status
+            && status != old.status
+        {
+            use RequirementStatus::{Approved, Deprecated, Draft, Rejected};
+            let allowed = matches!(
+                (old.status, status),
+                (Draft, Approved)
+                    | (Draft, Rejected)
+                    | (Approved, Deprecated)
+                    | (Approved, Rejected)
+            );
+            if !allowed {
+                return Err(Error::Config(format!(
+                    "{id}: status change {} → {} is not part of the lifecycle \
+                     (draft → approved | rejected, approved → deprecated | rejected)",
+                    old.status, status
+                )));
+            }
+            new.status = status;
+            changed.status = true;
+        }
+        if let Some(parents) = &update.parents {
+            let mut list: Vec<String> = Vec::new();
+            for p in parents {
+                let p = self.local_id(p.trim());
+                if !list.contains(&p) {
+                    list.push(p);
+                }
+            }
+            let old_parents: Vec<String> = old.parents().iter().map(|p| p.to_string()).collect();
+            if list != old_parents {
+                let external = self.external_requirements()?;
+                for p in list.iter().filter(|p| !old_parents.contains(p)) {
+                    if *p == id {
+                        return Err(Error::Config(format!("{id} cannot be its own parent")));
+                    }
+                    if !req_lib::namespace::is_safe_reference(p) {
+                        return Err(Error::InvalidIdFormat(format!("{p} (parent of {id})")));
+                    }
+                    let exists = if req_lib::namespace::split_namespace(p).0.is_some() {
+                        external.iter().any(|e| e.id == *p)
+                    } else {
+                        self.cache.requirement_exists(p)?
+                    };
+                    if !exists {
+                        return Err(Error::ParentNotFound(p.clone()));
+                    }
+                }
+                new.set_parents(list);
+                // New parents: current hash; kept parents: the recorded one
+                // (or none); removed parents: dropped.
+                let stamped = self
+                    .with_parent_hashes(std::slice::from_ref(&new))?
+                    .remove(0);
+                new.parent_hashes = new
+                    .parents()
+                    .iter()
+                    .filter_map(|p| {
+                        let hash = if old_parents.iter().any(|o| o == p) {
+                            old.parent_hashes.get(*p)
+                        } else {
+                            stamped.parent_hashes.get(*p)
+                        };
+                        hash.map(|h| (p.to_string(), h.clone()))
+                    })
+                    .collect();
+                changed.parents = true;
+            }
+        }
+        if !(changed.title || changed.text || changed.status || changed.parents) {
+            return Err(Error::Config(format!("{id}: the update changes nothing")));
+        }
+        self.ensure_safe(std::slice::from_ref(&new))?;
+
+        let path = old
+            .source_file
+            .clone()
+            .unwrap_or_else(|| self.requirement_path(&old));
+        let original = std::fs::read_to_string(&path)?;
+        let mut content = update_fields_in_content(&original, &new, changed)?;
+        if changed.parents {
+            content = set_parent_hashes_in_content(&content, &new)?;
+        }
+        // A file the tool changes carries the tool's version (LLR-0013).
+        let content = set_tool_version_in_content(&content)?;
+        std::fs::write(&path, content)?;
+        self.load_requirements_from_disk()?;
+        self.cache
+            .get_requirement(&id)?
+            .ok_or_else(|| Error::RequirementNotFound(id))
+    }
+
     /// Re-confirm the parent links of `id`: record the current hash of each
     /// parent in its file (only the `parent_hashes` block changes) and cache.
     ///
@@ -1298,6 +1428,65 @@ impl ReqEngine {
     // REQ: LLR-0034
     pub fn coverage(&self) -> Result<Coverage> {
         self.cache.calculate_coverage()
+    }
+
+    /// Requirements expected to be implemented that have no verifying test,
+    /// without those refined (and verified) downstream (LLR-0046, LLR-0053).
+    // REQ: LLR-0053
+    pub fn requirements_without_tests(&self) -> Result<Vec<String>> {
+        let graph = self.graph()?;
+        Ok(self
+            .cache
+            .get_llrs_without_tests()?
+            .into_iter()
+            .filter(|id| !graph.refined_downstream(id))
+            .collect())
+    }
+
+    /// The violations of the given `--fail-on` rules, one line each; `diff`
+    /// is the comparison of `req check --diff` (needed by
+    /// `approval-with-code`) (LLR-0053).
+    // REQ: LLR-0053
+    pub fn rule_violations(
+        &self,
+        rules: &[FailOnRule],
+        diff: Option<&crate::diff::RequirementDiff>,
+    ) -> Result<Vec<String>> {
+        let mut violations = Vec::new();
+        if rules.contains(&FailOnRule::Suspect) {
+            let suspect = self.gaps()?.suspect;
+            if !suspect.is_empty() {
+                violations.push(format!("suspect links: {}", suspect.join(", ")));
+            }
+        }
+        // REQ: LLR-0047
+        if rules.contains(&FailOnRule::Unapproved) {
+            let findings = self.approval_findings()?;
+            if !findings.is_empty() {
+                violations.push(format!("unapproved changes: {}", findings.join("; ")));
+            }
+        }
+        // REQ: LLR-0046
+        if rules.contains(&FailOnRule::Outdated) {
+            let outdated = self.gaps()?.outdated_link;
+            if !outdated.is_empty() {
+                let list: Vec<String> = outdated
+                    .iter()
+                    .map(|l| format!("{} → {}", l.parent, l.child))
+                    .collect();
+                violations.push(format!("outdated links: {}", list.join(", ")));
+            }
+        }
+        if rules.contains(&FailOnRule::ApprovalWithCode)
+            && let Some(d) = diff.filter(|d| d.approval_with_code())
+        {
+            violations.push(format!(
+                "approval with code: {} approved while {} source file(s) changed",
+                d.approvals.join(", "),
+                d.source_files_changed.len()
+            ));
+        }
+        Ok(violations)
     }
 
     /// Where each tag on an unknown ID was found, as `file:line` relative to
@@ -2264,6 +2453,32 @@ fn read_span(cr: &CodeRef) -> SourceSpan {
             read_warning: Some(format!("could not read {}: {e}", cr.file.display())),
         },
     }
+}
+
+/// A change to an existing requirement (LLR-0052); fields left `None` stay
+/// unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct RequirementUpdate {
+    pub title: Option<String>,
+    /// Everything after the frontmatter.
+    pub text: Option<String>,
+    pub status: Option<RequirementStatus>,
+    pub parents: Option<Vec<String>>,
+}
+
+/// A rule of `req check --fail-on` (LLR-0053): a condition that makes a
+/// check fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FailOnRule {
+    /// Any parent link is suspect.
+    Suspect,
+    /// With a diff: requirements are approved while source files change.
+    ApprovalWithCode,
+    /// A collected downstream requirement refines an outdated local parent.
+    Outdated,
+    /// The committed bundle records a change without independent approval.
+    Unapproved,
 }
 
 /// Result of a migrate operation

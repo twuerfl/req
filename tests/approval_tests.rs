@@ -262,6 +262,7 @@ fn publish(
 
 /// TC-0050-04 — publish records the approvals and reports findings.
 // VERIFIES: LLR-0047
+// VERIFIES: LLR-0053
 #[test]
 fn publish_with_approvals() {
     let r = repo();
@@ -291,6 +292,14 @@ fn publish_with_approvals() {
     );
     let (ok, out) = run(&r.dir, &["check", "--fail-on", "unapproved"]);
     assert!(!ok && out.contains("unapproved changes:"), "{out}");
+    // The engine evaluates the rule the same way (LLR-0053, TC-0057-02).
+    let v = engine(&r.dir)
+        .rule_violations(&[req_engine::engine::FailOnRule::Unapproved], None)
+        .unwrap();
+    assert!(
+        v.len() == 1 && v[0].starts_with("unapproved changes:"),
+        "{v:?}"
+    );
 
     // Another end commit or other commits are refused.
     let mut wrong_end = input(range.clone(), &r.merge, &r.direct);

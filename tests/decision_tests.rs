@@ -394,8 +394,10 @@ fn mcp_import_drafts_only() {
     assert!(!p.join("requirements/hlr/HLR-0010.md").exists());
 }
 
-/// TC-0051-06 — the MCP server does not offer `req_confirm`.
+/// TC-0051-06 — the MCP server does not offer `req_confirm` (nor an edit
+/// tool, TC-0056-06).
 // VERIFIES: LLR-0048
+// VERIFIES: LLR-0052
 #[test]
 fn mcp_offers_no_confirm() {
     let tmp = TempDir::new().unwrap();
@@ -440,6 +442,13 @@ fn mcp_offers_no_confirm() {
         "{tools:?}"
     );
     assert!(!tools.iter().any(|t| t == "req_confirm"), "{tools:?}");
+    // Editing a requirement is a person's tool (LLR-0052, TC-0056-06).
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t.contains("update") || t.contains("edit")),
+        "{tools:?}"
+    );
 }
 
 /// TC-0051-07 — generated CI configurations report decisions.
