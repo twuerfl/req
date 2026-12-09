@@ -57,6 +57,11 @@ pub enum Command {
         file: PathBuf,
         mapping: Option<PathBuf>,
     },
+    /// The impact analysis of a requirement (LLR-0065).
+    Impact(String),
+    /// Re-confirm every link, like `req confirm --all` (a decision,
+    /// LLR-0065).
+    ConfirmAll,
     /// Write the project settings and reload the project (a decision,
     /// LLR-0064).
     SaveSettings(Box<Settings>),
@@ -86,6 +91,8 @@ pub enum Event {
     Conflict(String),
     /// Decisions and rule violations against a Git reference.
     Decisions(Box<DecisionReport>),
+    /// The engine's impact analysis of a requirement (LLR-0065).
+    Impact(Box<req_engine::trace::ImpactResult>),
     /// What importing a ReqIF file would do (LLR-0063).
     #[cfg(feature = "reqif")]
     ReqifPreview {
@@ -258,6 +265,10 @@ pub struct Snapshot {
     pub deep: Option<req_engine::DeepSummary>,
     /// Approval findings of the committed bundle (LLR-0047).
     pub approval_findings: Vec<String>,
+    /// Code references per requirement: (file, line) (LLR-0065).
+    pub code_refs: BTreeMap<String, Vec<(PathBuf, usize)>>,
+    /// Files with a `VERIFIES` tag per requirement (LLR-0065).
+    pub verified_in: BTreeMap<String, Vec<PathBuf>>,
     /// The editable project settings (LLR-0064).
     pub settings: Settings,
     /// Kind prefixes in the project's order (e.g. HLR, LLR, TST).
@@ -339,6 +350,10 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                 }]
             }
             Command::Trace(id) => vec![trace(&engine, id)],
+            Command::Impact(id) => vec![match engine.impact(&id) {
+                Ok(r) => Event::Impact(Box::new(r)),
+                Err(e) => Event::Error(e.to_string()),
+            }],
             Command::Decisions(reference) => vec![decisions(&engine, reference)],
             #[cfg(feature = "reqif")]
             Command::ReqifPreview { file, mapping } => {
@@ -429,6 +444,9 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                         req_reqif::export(&engine, &file, mapping.as_deref())
                             .map(|n| format!("exported {n} requirements to {}", file.display()))
                     }
+                    Command::ConfirmAll => engine
+                        .confirm_all()
+                        .map(|ids| format!("confirmed {} requirement(s)", ids.len())),
                     Command::Remove(id) => engine.remove_requirement(&id, false, false).map(|r| {
                         if r.dependents_warned.is_empty() {
                             format!("{} removed", r.id)
@@ -576,6 +594,27 @@ fn snapshot(engine: &ReqEngine) -> req_engine::Result<Snapshot> {
         deep: engine.deep_summary()?,
         approval_findings: engine.approval_findings()?,
         settings: Settings::of(&engine.config),
+        code_refs: {
+            let mut m: BTreeMap<String, Vec<(PathBuf, usize)>> = BTreeMap::new();
+            for r in engine.cache().get_all_code_refs()? {
+                m.entry(r.req_id).or_default().push((r.file, r.line));
+            }
+            m.values_mut().for_each(|v| v.sort());
+            m
+        },
+        verified_in: {
+            let mut m: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+            for l in engine.cache().get_all_links()? {
+                if l.link_type == req_engine::LinkType::Verifies {
+                    m.entry(l.target).or_default().push(PathBuf::from(l.source));
+                }
+            }
+            m.values_mut().for_each(|v| {
+                v.sort();
+                v.dedup();
+            });
+            m
+        },
         proposals: engine
             .proposals()?
             .into_iter()

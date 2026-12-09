@@ -41,6 +41,10 @@ pub enum Pending {
         mapping: Option<PathBuf>,
         preview: req_reqif::ImportPreview,
     },
+    /// Re-confirm every listed requirement's links (LLR-0065).
+    ConfirmAll {
+        ids: Vec<String>,
+    },
     /// Write changed project settings (LLR-0064).
     SaveSettings {
         changes: Vec<String>,
@@ -118,6 +122,26 @@ pub struct ReqifForm {
     pub mapping: Option<PathBuf>,
 }
 
+/// Search and filters of the tree (LLR-0065).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Matches ID or title, case-insensitive.
+    pub text: String,
+    /// Kind prefix, e.g. `LLR`.
+    pub kind: Option<String>,
+    pub status: Option<req_engine::RequirementStatus>,
+    pub state: Option<Fulfilment>,
+}
+
+impl Filter {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+            && self.kind.is_none()
+            && self.status.is_none()
+            && self.state.is_none()
+    }
+}
+
 /// The fields of a new project (LLR-0064).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewProjectForm {
@@ -161,6 +185,12 @@ pub struct ReqGuiApp {
     reload_edit: bool,
     settings: Option<Settings>,
     new_project: Option<NewProjectForm>,
+    filter: Filter,
+    /// IDs shown in the tree under the current filter; `None`: all.
+    visible: Option<BTreeSet<String>>,
+    impact: Option<req_engine::trace::ImpactResult>,
+    /// Editor command with `{file}` and `{line}`; empty: system default.
+    editor: String,
     #[cfg(feature = "reqif")]
     reqif: Option<ReqifForm>,
 }
@@ -220,9 +250,14 @@ impl ReqGuiApp {
             reload_edit: false,
             settings: None,
             new_project: None,
+            filter: Filter::default(),
+            visible: None,
+            impact: None,
+            editor: String::new(),
             #[cfg(feature = "reqif")]
             reqif: None,
         };
+        app.editor = app.load_editor();
         let given = base.map(Path::to_path_buf);
         let last = app.last_project();
         match (given, last) {
@@ -591,7 +626,131 @@ impl ReqGuiApp {
     pub fn select(&mut self, id: &str) {
         self.selected = Some(id.to_string());
         self.view = View::Requirement;
+        self.impact = None;
         self.send(Command::Trace(id.to_string()));
+        self.send(Command::Impact(id.to_string()));
+    }
+
+    /// The tree's search and filters, for changing them.
+    pub fn filter_mut(&mut self) -> &mut Filter {
+        &mut self.filter
+    }
+
+    /// The IDs the tree shows under the current filter: the matches and
+    /// their parents (LLR-0065). All IDs without a filter.
+    // REQ: LLR-0065
+    pub fn visible_ids(&self) -> Vec<String> {
+        let Some(s) = &self.snapshot else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = match Self::visible_set(&self.filter, s) {
+            Some(set) => set.into_iter().collect(),
+            None => s.requirements.iter().map(|r| r.id.clone()).collect(),
+        };
+        v.sort();
+        v
+    }
+
+    fn visible_set(f: &Filter, s: &Snapshot) -> Option<BTreeSet<String>> {
+        if f.is_empty() {
+            return None;
+        }
+        let text = f.text.trim().to_lowercase();
+        let matches = |r: &Requirement| {
+            (text.is_empty()
+                || r.id.to_lowercase().contains(&text)
+                || r.title.to_lowercase().contains(&text))
+                && f.kind
+                    .as_ref()
+                    .is_none_or(|k| r.id.starts_with(&format!("{k}-")))
+                && f.status.is_none_or(|st| r.status == st)
+                && f.state
+                    .is_none_or(|st| s.fulfilment.get(&r.id).is_some_and(|x| x.state == st))
+        };
+        let by_id: std::collections::HashMap<&str, &Requirement> =
+            s.requirements.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut out = BTreeSet::new();
+        for r in s.requirements.iter().filter(|r| matches(r)) {
+            // The match and its ancestors, so its place stays visible.
+            let mut stack = vec![r.id.as_str()];
+            while let Some(id) = stack.pop() {
+                if out.insert(id.to_string())
+                    && let Some(req) = by_id.get(id)
+                {
+                    stack.extend(req.parents());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The impact analysis of the selected requirement, once it arrived.
+    pub fn impact(&self) -> Option<&req_engine::trace::ImpactResult> {
+        self.impact.as_ref()
+    }
+
+    /// Set the editor command (`{file}`, `{line}`); empty: system default.
+    /// Stored per user next to the colours (LLR-0065).
+    pub fn set_editor(&mut self, command: &str) {
+        self.editor = command.trim().to_string();
+        if let Some(path) = self.editor_path() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, &self.editor);
+        }
+    }
+
+    fn editor_path(&self) -> Option<PathBuf> {
+        self.colours_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|d| d.join("editor"))
+    }
+
+    fn load_editor(&self) -> String {
+        self.editor_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Open `file` at `line`: with the editor command, or the system's
+    /// default application (LLR-0065).
+    // REQ: LLR-0065
+    pub fn open_location(&mut self, file: &Path, line: usize) {
+        let result = if self.editor.is_empty() {
+            let mut c = if cfg!(windows) {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", "start", ""]);
+                c
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open")
+            } else {
+                std::process::Command::new("xdg-open")
+            };
+            c.arg(file).spawn().map(|_| ())
+        } else {
+            let file = file.to_string_lossy();
+            let parts: Vec<String> = self
+                .editor
+                .split_whitespace()
+                .map(|p| {
+                    p.replace("{file}", &file)
+                        .replace("{line}", &line.to_string())
+                })
+                .collect();
+            match parts.split_first() {
+                Some((program, args)) => std::process::Command::new(program)
+                    .args(args)
+                    .spawn()
+                    .map(|_| ()),
+                None => Ok(()),
+            }
+        };
+        if let Err(e) = result {
+            self.error = Some(format!("cannot open {}: {e}", file.display()));
+        }
     }
 
     /// Take the worker's events into the state.
@@ -622,6 +781,11 @@ impl ReqGuiApp {
                     self.error = None;
                 }
                 Event::Decisions(r) => self.report = Some(*r),
+                Event::Impact(r) => {
+                    if self.selected.as_deref() == Some(r.requirement_id.as_str()) {
+                        self.impact = Some(*r);
+                    }
+                }
                 #[cfg(feature = "reqif")]
                 Event::ReqifPreview {
                     file,
@@ -706,7 +870,7 @@ impl ReqGuiApp {
                         self.open_reqif(true);
                     }
                 }
-                if ui.button("Colours").clicked() {
+                if ui.button("Preferences").clicked() {
                     self.show_colours = !self.show_colours;
                 }
                 if let Some(e) = &self.error {
@@ -750,6 +914,7 @@ impl ReqGuiApp {
         egui::Panel::left("tree")
             .default_size(320.0)
             .show(ui, |ui| {
+                self.filters(ui, &snapshot);
                 egui::ScrollArea::vertical().show(ui, |ui| self.tree(ui, &snapshot));
             });
         egui::CentralPanel::default().show(ui, |ui| {
@@ -768,6 +933,18 @@ impl ReqGuiApp {
     // REQ: LLR-0055
     fn review(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         ui.heading(format!("Suspect links ({})", s.suspect_links.len()));
+        let mut all: Vec<String> = s
+            .gaps
+            .suspect
+            .iter()
+            .chain(&s.gaps.unconfirmed)
+            .cloned()
+            .collect();
+        all.sort();
+        all.dedup();
+        if !all.is_empty() && ui.button("Confirm all…").clicked() {
+            self.pending = Some(Pending::ConfirmAll { ids: all });
+        }
         for link in &s.suspect_links {
             ui.group(|ui| {
                 ui.strong(format!("{} → {} changed", link.child, link.parent));
@@ -981,6 +1158,13 @@ impl ReqGuiApp {
                     "Import",
                 )
             }
+            Pending::ConfirmAll { ids } => (
+                format!(
+                    "Confirm that these requirements still fit their changed or unconfirmed parents?\n{}",
+                    ids.join(", ")
+                ),
+                "Confirm all",
+            ),
             Pending::SaveSettings { changes, .. } => (
                 format!("Save these settings changes?\n{}", changes.join("\n")),
                 "Save settings",
@@ -1028,6 +1212,7 @@ impl ReqGuiApp {
                     Pending::Pull { id } => Command::Pull(id),
                     Pending::Collect { id } => Command::Collect(id),
                     Pending::Publish => Command::Publish,
+                    Pending::ConfirmAll { .. } => Command::ConfirmAll,
                     Pending::SaveSettings { settings, .. } => {
                         self.settings = None;
                         Command::SaveSettings(Box::new(settings))
@@ -1383,7 +1568,9 @@ impl ReqGuiApp {
         let mut open = true;
         let mut changed: Option<(Fulfilment, [u8; 3])> = None;
         let mut reset = false;
-        egui::Window::new("Colours")
+        let mut editor = self.editor.clone();
+        let mut editor_changed = false;
+        egui::Window::new("Preferences")
             .open(&mut open)
             .show(ui.ctx(), |ui| {
                 for state in [
@@ -1403,7 +1590,15 @@ impl ReqGuiApp {
                 if ui.button("Reset to defaults").clicked() {
                     reset = true;
                 }
+                ui.separator();
+                ui.label("Editor command for code links ({file}, {line}); empty: system default");
+                if ui.text_edit_singleline(&mut editor).lost_focus() {
+                    editor_changed = true;
+                }
             });
+        if editor_changed {
+            self.set_editor(&editor);
+        }
         if let Some((state, rgb)) = changed {
             self.set_colour(state, rgb);
         }
@@ -1413,9 +1608,81 @@ impl ReqGuiApp {
         self.show_colours = open;
     }
 
+    /// Code references and verifying files of `id` as links (LLR-0065).
+    // REQ: LLR-0065
+    fn code_links(&mut self, ui: &mut egui::Ui, s: &Snapshot, id: &str) {
+        let base = self.base.clone().unwrap_or_default();
+        let shown = |f: &Path| f.strip_prefix(&base).unwrap_or(f).display().to_string();
+        let refs = s.code_refs.get(id).cloned().unwrap_or_default();
+        let tests = s.verified_in.get(id).cloned().unwrap_or_default();
+        if refs.is_empty() && tests.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.strong("Code");
+        for (file, line) in refs {
+            if ui.link(format!("{}:{line}", shown(&file))).clicked() {
+                self.open_location(&file, line);
+            }
+        }
+        for file in tests {
+            if ui.link(format!("verified in {}", shown(&file))).clicked() {
+                self.open_location(&file, 1);
+            }
+        }
+    }
+
+    /// The search field and filters above the tree (LLR-0065).
+    // REQ: LLR-0065
+    fn filters(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            ui.text_edit_singleline(&mut self.filter.text);
+        });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("filter kind")
+                .selected_text(
+                    self.filter
+                        .kind
+                        .clone()
+                        .unwrap_or_else(|| "all kinds".into()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.filter.kind, None, "all kinds");
+                    for k in &s.kinds {
+                        ui.selectable_value(&mut self.filter.kind, Some(k.clone()), k);
+                    }
+                });
+            egui::ComboBox::from_id_salt("filter status")
+                .selected_text(self.filter.status.map_or("all statuses", |st| st.as_str()))
+                .show_ui(ui, |ui| {
+                    use req_engine::RequirementStatus::*;
+                    ui.selectable_value(&mut self.filter.status, None, "all statuses");
+                    for st in [Draft, Approved, Deprecated, Rejected] {
+                        ui.selectable_value(&mut self.filter.status, Some(st), st.as_str());
+                    }
+                });
+            egui::ComboBox::from_id_salt("filter state")
+                .selected_text(self.filter.state.map_or("all states", colours::label))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.filter.state, None, "all states");
+                    for st in [
+                        Fulfilment::Fulfilled,
+                        Fulfilment::Partial,
+                        Fulfilment::Missing,
+                        Fulfilment::Retired,
+                    ] {
+                        ui.selectable_value(&mut self.filter.state, Some(st), colours::label(st));
+                    }
+                });
+        });
+        ui.separator();
+    }
+
     /// Requirements nested under their local parents, top-level first in
     /// the order of the project's kinds.
     fn tree(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        self.visible = Self::visible_set(&self.filter, s);
         let ids: BTreeSet<&str> = s.requirements.iter().map(|r| r.id.as_str()).collect();
         let kind_rank = |r: &Requirement| {
             s.kinds
@@ -1441,6 +1708,9 @@ impl ReqGuiApp {
         req: &'a Requirement,
         path: &mut Vec<&'a str>,
     ) {
+        if self.visible.as_ref().is_some_and(|v| !v.contains(&req.id)) {
+            return;
+        }
         let mut text = format!("{} {} [{}]", req.id, req.title, req.status.as_str());
         if s.gaps.suspect.contains(&req.id) {
             text.push_str(" (suspect)");
@@ -1538,6 +1808,33 @@ impl ReqGuiApp {
         });
         ui.separator();
         CommonMarkViewer::new().show(ui, &mut self.markdown, &req.text);
+        ui.separator();
+        self.code_links(ui, s, &id);
+        ui.separator();
+        ui.strong("Impact");
+        let impact = self
+            .impact
+            .as_ref()
+            .filter(|r| r.requirement_id == id)
+            .map(|r| (r.affected_requirements.clone(), r.affected_tests.clone()));
+        match impact {
+            Some((affected, tests)) => {
+                if affected.is_empty() {
+                    ui.label("No other requirement is affected");
+                }
+                for a in affected {
+                    if ui.link(format!("affects {a}")).clicked() {
+                        self.select(&a);
+                    }
+                }
+                for t in tests {
+                    ui.label(format!("test {t}"));
+                }
+            }
+            None => {
+                ui.label("…");
+            }
+        }
         ui.separator();
         ui.strong("Trace");
         match &self.trace {
