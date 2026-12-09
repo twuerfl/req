@@ -767,7 +767,9 @@ impl ReqGuiApp {
         let file = if kind == "gitlab" {
             base.join("traceability.gitlab-ci.yml")
         } else {
-            base.join(".github/workflows/traceability.yml")
+            base.join(".github")
+                .join("workflows")
+                .join("traceability.yml")
         };
         self.pending = Some(Pending::GenerateCi {
             kind: kind.to_string(),

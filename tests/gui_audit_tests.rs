@@ -4,6 +4,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use req_engine::{ReqEngine, RequirementStatus, RequirementType};
 use req_gui::ReqGuiApp;
+use req_gui::app::Pending;
 use req_gui::worker::AuditRequest;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -167,7 +168,15 @@ fn ci_and_hook_need_dialogs() {
 
     h.state_mut().generate_ci("github");
     h.run_steps(2);
-    h.get_by_label(&format!("Write {}?", workflow.display()));
+    let Some(Pending::GenerateCi { file, .. }) = h.state().pending().cloned() else {
+        panic!("no dialog")
+    };
+    assert!(
+        file.ends_with(".github/workflows/traceability.yml"),
+        "{}",
+        file.display()
+    );
+    h.get_by_label(&format!("Write {}?", file.display()));
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(!workflow.exists());
