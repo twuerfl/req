@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2 — pre-release (2026-12-09)
+
+- `req-gui`: the project can be chosen in the window. *Open project…*
+  opens a project folder in the native folder dialog; without a project the
+  GUI starts with that button instead of failing (e.g. when started by
+  double-click on Windows). The last opened project is reopened at the next
+  start; a folder without `.req/` is refused with a message.
+
 ## 0.2.1 — pre-release (2026-12-09)
 
 - `req-gui` imports and exports ReqIF (full variant): *Import ReqIF…* shows
