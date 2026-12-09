@@ -8,5 +8,6 @@ source_dirs = [
     "req_mcp/src",
     "req_host/src",
     "req_gui/src",
+    "req_view/src",
     "tests",
 ]

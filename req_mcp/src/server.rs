@@ -130,6 +130,41 @@ pub struct RemoveInput {
     pub force: bool,
 }
 
+/// Input for `req_check` (LLR-0061).
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct CheckInput {
+    /// Optional rules as in `req check --fail-on`: `"suspect"`,
+    /// `"outdated"`, `"unapproved"`, `"approval-with-code"` (needs `diff`).
+    /// With rules, the result is `{ "issues": [...], "violations": [...] }`;
+    /// without, the list of issues.
+    #[serde(default)]
+    pub fail_on: Option<Vec<String>>,
+    /// Git reference to compare with, as in `req check --diff`.
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+/// Input for `req_propose_change` (LLR-0061).
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProposeInput {
+    /// The requirement to change, e.g. `"LLR-0007"`.
+    pub id: String,
+    /// Proposed title.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Proposed text (everything after the frontmatter).
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Proposed status: `"approved"`, `"deprecated"` or `"rejected"`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Proposed list of parents (replaces the current one).
+    #[serde(default)]
+    pub parents: Option<Vec<String>>,
+    /// Why the change is proposed; required.
+    pub rationale: String,
+}
+
 /// Input for `req_publish`
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PublishInput {
@@ -257,6 +292,20 @@ impl ReqServer {
         Ok(req_engine::bundle::resolve_real(&joined))
     }
 
+    /// A proposal with the diff of `req_view` (or why there is none).
+    fn proposal_entry(
+        e: &ReqEngine,
+        p: req_engine::proposals::Proposal,
+    ) -> req_engine::Result<serde_json::Value> {
+        let diff = match e.proposal_preview(&p.name) {
+            Ok((old, new)) => serde_json::to_value(req_view::diff(&old, &new))?,
+            Err(err) => serde_json::json!({ "error": err.to_string() }),
+        };
+        let mut v = serde_json::to_value(&p)?;
+        v["diff"] = diff;
+        Ok(v)
+    }
+
     /// Serialize a value to pretty JSON, mapping errors to ErrorData.
     fn to_json<T: Serialize>(value: &T) -> Result<String, ErrorData> {
         serde_json::to_string_pretty(value)
@@ -300,26 +349,105 @@ impl ReqServer {
         description = "Find all traceability gaps: HLRs without LLRs, LLRs without code refs, undefined IDs, import staleness, etc."
     )]
     pub fn req_gaps(&self) -> Result<CallToolResult, ErrorData> {
-        let result = self.with_engine(|e| {
+        let (gaps, without_tests) = self.with_engine(|e| {
             e.scan(None, false)?;
-            e.gaps_full()
+            Ok((e.gaps_full()?, e.requirements_without_tests()?))
         })?;
+        // As `req gaps -f json` (LLR-0053, LLR-0061).
+        let mut json = serde_json::to_value(&gaps)
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        json["llr_without_tests"] = serde_json::json!(without_tests);
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
-            &result,
+            &json,
         )?)]))
     }
 
     /// Validate all traceability links and return any issues.
-    #[tool(description = "Validate all requirement links and return a list of errors and warnings")]
+    #[tool(
+        description = "Validate all requirement links and return a list of errors and warnings. With fail_on rules (suspect, outdated, unapproved, approval-with-code), also return their violations, as req check --fail-on does"
+    )]
     // REQ: LLR-0050
-    pub fn req_check(&self) -> Result<CallToolResult, ErrorData> {
+    // REQ: LLR-0061
+    pub fn req_check(
+        &self,
+        Parameters(input): Parameters<CheckInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let rules: Vec<req_engine::engine::FailOnRule> = input
+            .fail_on
+            .iter()
+            .flatten()
+            .map(|r| {
+                serde_json::from_value(serde_json::Value::String(r.clone())).map_err(|_| {
+                    ErrorData::invalid_params(format!("unknown fail_on rule '{r}'"), None)
+                })
+            })
+            .collect::<Result<_, _>>()?;
         // Check the repository, not a possibly stale cache (LLR-0050).
-        let result = self.with_engine(|e| {
+        let (issues, violations) = self.with_engine(|e| {
             e.scan(None, false)?;
-            e.validate()
+            let issues = e.validate()?;
+            let diff = input
+                .diff
+                .as_deref()
+                .map(|r| e.diff_against(r))
+                .transpose()?;
+            let violations = e.rule_violations(&rules, diff.as_ref())?;
+            Ok((issues, violations))
+        })?;
+        let json = if input.fail_on.is_some() {
+            Self::to_json(&serde_json::json!({ "issues": issues, "violations": violations }))?
+        } else {
+            Self::to_json(&issues)?
+        };
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    /// Propose a change to an existing requirement (LLR-0060, LLR-0061).
+    #[tool(
+        description = "Propose a change (title, text, status, parents) to an existing requirement. The requirement does not change: a proposal is stored for a person to review and accept or reject in the CLI or GUI. Returns the proposal and its diff."
+    )]
+    // REQ: LLR-0061
+    pub fn req_propose_change(
+        &self,
+        Parameters(input): Parameters<ProposeInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let status = input
+            .status
+            .as_deref()
+            .map(|s| {
+                RequirementStatus::from_str(s)
+                    .ok_or_else(|| ErrorData::invalid_params(format!("unknown status '{s}'"), None))
+            })
+            .transpose()?;
+        let change = req_engine::proposals::ProposedChange {
+            title: input.title,
+            text: input.text,
+            status,
+            parents: input.parents,
+        };
+        let entry = self.with_engine(|e| {
+            let p = e.propose_change(&input.id, &change, &input.rationale, "mcp")?;
+            Self::proposal_entry(e, p)
         })?;
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
-            &result,
+            &entry,
+        )?)]))
+    }
+
+    /// The open proposals with their diffs (LLR-0061).
+    #[tool(
+        description = "List the open change proposals with their diffs and whether they are stale. Accepting or rejecting is a person's decision and not offered here."
+    )]
+    // REQ: LLR-0061
+    pub fn req_proposals(&self) -> Result<CallToolResult, ErrorData> {
+        let list = self.with_engine(|e| {
+            e.proposals()?
+                .into_iter()
+                .map(|p| Self::proposal_entry(e, p))
+                .collect::<req_engine::Result<Vec<_>>>()
+        })?;
+        Ok(CallToolResult::success(vec![Content::text(Self::to_json(
+            &list,
         )?)]))
     }
 
@@ -467,17 +595,28 @@ impl ReqServer {
         &self,
         Parameters(input): Parameters<ListInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mut reqs = self.with_engine(|e| {
+        let (mut reqs, fulfilment) = self.with_engine(|e| {
             e.scan(None, false)?;
             let type_filter = input.r#type.as_deref().and_then(|t| e.kinds().parse(t));
-            e.list_requirements(type_filter)
+            Ok((e.list_requirements(type_filter)?, e.fulfilment()?))
         })?;
         if let Some(status_str) = &input.status {
             let s = status_str.to_lowercase();
             reqs.retain(|r| r.status.as_str() == s);
         }
+        // Each requirement with its fulfilment state (LLR-0058, LLR-0061).
+        let list: Vec<serde_json::Value> = reqs
+            .iter()
+            .map(|r| {
+                let mut v = serde_json::to_value(r).unwrap_or_default();
+                if let Some(f) = fulfilment.get(&r.id) {
+                    v["fulfilment"] = serde_json::to_value(f).unwrap_or_default();
+                }
+                v
+            })
+            .collect();
         Ok(CallToolResult::success(vec![Content::text(Self::to_json(
-            &reqs,
+            &list,
         )?)]))
     }
 

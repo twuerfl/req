@@ -398,6 +398,7 @@ fn mcp_import_drafts_only() {
 /// tool, TC-0056-06).
 // VERIFIES: LLR-0048
 // VERIFIES: LLR-0052
+// VERIFIES: LLR-0061
 #[test]
 fn mcp_offers_no_confirm() {
     let tmp = TempDir::new().unwrap();
@@ -442,6 +443,18 @@ fn mcp_offers_no_confirm() {
         "{tools:?}"
     );
     assert!(!tools.iter().any(|t| t == "req_confirm"), "{tools:?}");
+    // Accepting or rejecting a proposal is a person's decision
+    // (LLR-0061, TC-0065-02); proposing is offered.
+    assert!(
+        tools.contains(&"req_propose_change".to_string()),
+        "{tools:?}"
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t.contains("accept") || t.contains("reject")),
+        "{tools:?}"
+    );
     // Editing a requirement is a person's tool (LLR-0052, TC-0056-06).
     assert!(
         !tools

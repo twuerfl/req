@@ -102,7 +102,15 @@ fn check_without_cache_reports_missing_implementation() {
 
     fs::remove_file(base.join(".req/cache.db")).unwrap();
     let server = ReqServer::new(engine(&base));
-    let text = format!("{:?}", server.req_check().unwrap().content);
+    let text = format!(
+        "{:?}",
+        server
+            .req_check(rmcp::handler::server::wrapper::Parameters(
+                req_mcp::server::CheckInput::default()
+            ))
+            .unwrap()
+            .content
+    );
     assert!(text.contains("is not implemented in code"), "{text}");
 }
 

@@ -21,6 +21,8 @@ path = "src/main.rs"
 req_engine = { path = "../req_engine", version = "0.1.0" }
 # Git host adapters (network via gh/glab) — outside the qualified core
 req_host = { path = "../req_host", version = "0.1.0" }
+# Shared presentation (diffs of proposals, LLR-0060)
+req_view = { path = "../req_view", version = "0.1.0" }
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive", "color", "suggestions"] }

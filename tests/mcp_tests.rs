@@ -159,7 +159,9 @@ fn test_mcp_tool_check() {
     let dir = TempDir::new().unwrap();
     let server = ReqServer::new(make_engine(&dir));
 
-    let result = server.req_check().unwrap();
+    let result = server
+        .req_check(Parameters(req_mcp::server::CheckInput::default()))
+        .unwrap();
     let json: serde_json::Value = serde_json::from_str(&ok_text(result)).unwrap();
     assert!(json.is_array(), "req_check must return a JSON array");
 }

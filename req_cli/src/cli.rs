@@ -244,6 +244,21 @@ pub enum Commands {
         yes: bool,
     },
 
+    /// List the open change proposals
+    Proposals,
+
+    /// Show, accept or reject a change proposal
+    Proposal {
+        #[command(subcommand)]
+        command: ProposalCommands,
+    },
+
+    /// Approve a draft requirement
+    Approve {
+        /// Requirement ID (e.g. LLR-0042)
+        id: String,
+    },
+
     /// Re-confirm parent links after reviewing changed parents (suspect links)
     Confirm {
         /// Requirement ID whose parent links to confirm (e.g. LLR-0042)
@@ -302,6 +317,28 @@ pub enum Commands {
         /// Start of the range (default: the bundle committed at HEAD)
         #[arg(long)]
         since: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProposalCommands {
+    /// Show the diff of a proposal
+    Show {
+        /// Proposal name, e.g. LLR-0007-1
+        name: String,
+    },
+    /// Apply a proposal to its requirement and remove it
+    Accept {
+        /// Proposal name, e.g. LLR-0007-1
+        name: String,
+        /// Accept even if the requirement changed since it was proposed
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove a proposal without changing the requirement
+    Reject {
+        /// Proposal name, e.g. LLR-0007-1
+        name: String,
     },
 }
 
@@ -388,6 +425,10 @@ impl Cli {
                 | Commands::Confirm { .. }
                 | Commands::Coverage
                 | Commands::Gaps
+                | Commands::Proposals
+                | Commands::Proposal {
+                    command: ProposalCommands::Show { .. }
+                }
                 | Commands::Check { .. }
                 | Commands::CheckProvenance
                 | Commands::Migrate { .. }
@@ -470,6 +511,9 @@ impl Cli {
                 yes,
             } => self.cmd_remove(&base, id, *cache_only, *force, *yes),
             Commands::Confirm { id, all } => self.cmd_confirm(&base, id.as_deref(), *all),
+            Commands::Proposals => self.cmd_proposals(&base),
+            Commands::Proposal { command } => self.cmd_proposal(&base, command),
+            Commands::Approve { id } => self.cmd_approve(&base, id),
             Commands::Pull { id, allow_dirty } => self.cmd_pull(&base, id.as_deref(), *allow_dirty),
             Commands::Collect { id } => self.cmd_collect(&base, id.as_deref()),
             Commands::Publish {
@@ -775,6 +819,93 @@ impl Cli {
                 }
             );
         }
+        Ok(())
+    }
+
+    // REQ: LLR-0062
+    fn cmd_proposals(&self, base: &std::path::Path) -> anyhow::Result<()> {
+        let engine = self.fresh_engine(base)?;
+        let proposals = engine.proposals()?;
+        if self.format == "json" {
+            println!("{}", serde_json::to_string_pretty(&proposals)?);
+            return Ok(());
+        }
+        if proposals.is_empty() {
+            println!("No open proposals");
+        }
+        for p in &proposals {
+            let stale = if p.stale {
+                " (stale)".yellow().to_string()
+            } else {
+                String::new()
+            };
+            println!("{}  {} from {}{}", p.name.bold(), p.target, p.origin, stale);
+            println!("    {}", p.rationale);
+        }
+        Ok(())
+    }
+
+    // REQ: LLR-0062
+    fn cmd_proposal(
+        &self,
+        base: &std::path::Path,
+        command: &ProposalCommands,
+    ) -> anyhow::Result<()> {
+        let engine = self.fresh_engine(base)?;
+        match command {
+            ProposalCommands::Show { name } => {
+                let p = engine.proposal(name)?;
+                let (old, new) = engine.proposal_preview(name)?;
+                let diff = req_view::diff(&old, &new);
+                if self.format == "json" {
+                    let json = serde_json::json!({ "proposal": p, "diff": diff });
+                    println!("{}", serde_json::to_string_pretty(&json)?);
+                    return Ok(());
+                }
+                println!("{} for {} from {}", p.name.bold(), p.target, p.origin);
+                if p.stale {
+                    println!(
+                        "{}",
+                        format!("stale: {} changed since it was proposed", p.target).yellow()
+                    );
+                }
+                println!("rationale: {}", p.rationale);
+                println!();
+                print_change_diff(&diff);
+            }
+            ProposalCommands::Accept { name, force } => {
+                let updated = engine.accept_proposal(name, *force)?;
+                println!(
+                    "{} {} accepted: {} updated (review the decision in the pull request)",
+                    "✓".green(),
+                    name,
+                    updated.id
+                );
+            }
+            ProposalCommands::Reject { name } => {
+                let p = engine.reject_proposal(name)?;
+                println!("{} {} rejected; {} unchanged", "✓".green(), name, p.target);
+            }
+        }
+        Ok(())
+    }
+
+    // REQ: LLR-0062
+    fn cmd_approve(&self, base: &std::path::Path, id: &str) -> anyhow::Result<()> {
+        let engine = self.fresh_engine(base)?;
+        let current = engine
+            .cache()
+            .get_requirement(&engine.local_id(id))?
+            .ok_or_else(|| req_engine::Error::RequirementNotFound(id.to_string()))?;
+        if current.status != req_engine::RequirementStatus::Draft {
+            anyhow::bail!("{} is {}, not draft", current.id, current.status);
+        }
+        let update = req_engine::RequirementUpdate {
+            status: Some(req_engine::RequirementStatus::Approved),
+            ..Default::default()
+        };
+        let updated = engine.update_requirement(&current.id, &update)?;
+        println!("{} {} approved", "✓".green(), updated.id);
         Ok(())
     }
 
@@ -1763,6 +1894,44 @@ fn print_requirement_diff(d: &req_engine::diff::RequirementDiff) {
         let width = d.decisions.iter().map(|x| x.id.len()).max().unwrap_or(0);
         for x in &d.decisions {
             println!("  {:<10} {:<width$}  {}", x.kind.as_str(), x.id, x.detail);
+        }
+    }
+}
+
+/// A requirement change as `git diff` would colour it (LLR-0062): field
+/// lines, then the text hunks with changed words underlined.
+fn print_change_diff(diff: &req_view::RequirementChangeDiff) {
+    for f in &diff.fields {
+        match f.field.as_str() {
+            "parents" => {
+                if !f.old.is_empty() {
+                    println!("{}", format!("parents: - {}", f.old).red());
+                }
+                if !f.new.is_empty() {
+                    println!("{}", format!("parents: + {}", f.new).green());
+                }
+            }
+            _ => println!("{}: {} → {}", f.field, f.old.red(), f.new.green()),
+        }
+    }
+    for hunk in &diff.text {
+        println!("{}", "@@".cyan());
+        for line in hunk {
+            let (sign, paint): (&str, fn(&str) -> colored::ColoredString) = match line.kind {
+                req_view::LineKind::Context => (" ", |s| s.normal()),
+                req_view::LineKind::Removed => ("-", |s| s.red()),
+                req_view::LineKind::Added => ("+", |s| s.green()),
+            };
+            let mut out = paint(sign).to_string();
+            for (changed, text) in &line.segments {
+                let piece = paint(text);
+                out.push_str(&if *changed {
+                    piece.underline().bold().to_string()
+                } else {
+                    piece.to_string()
+                });
+            }
+            println!("{out}");
         }
     }
 }
