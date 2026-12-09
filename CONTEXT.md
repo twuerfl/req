@@ -83,7 +83,7 @@ cargo install --path req_mcp      # req-mcp-server
 
 ### Workspace Structure
 
-The repository is a Cargo workspace with five crates (HLR-0013):
+The repository is a Cargo workspace with seven crates (HLR-0013):
 
 ```
 req_lib/src/          # QUALIFIED kernel — pure types, no I/O, #![forbid(unsafe_code)]
@@ -129,11 +129,20 @@ req_mcp/src/          # NOT qualified — MCP server (LLR-0025)
 
 req_host/src/         # NOT qualified — Git host adapters (LLR-0047)
 └── lib.rs            # approvals via `gh api` / `glab api`; the only network access
+
+req_view/src/         # NOT qualified — shared presentation (LLR-0060)
+└── lib.rs            # diffs of requirement changes (proposals, suspect links)
+
+req_gui/src/          # NOT qualified — window application `req-gui` (HLR-0018)
+├── main.rs           # eframe entry point
+├── app.rs            # views, dialogs for decisions
+├── worker.rs         # thread owning the engine; file watcher
+└── colours.rs        # fulfilment colours, stored per user
 ```
 
-**Qualification boundary:** `req_lib` + `req_engine` are the qualified components under ISO 26262 / DO-178C tool qualification. `req_cli`, `req_mcp` and `req_host` are explicitly outside this scope.
+**Qualification boundary:** `req_lib` + `req_engine` are the qualified components under ISO 26262 / DO-178C tool qualification. `req_cli`, `req_mcp`, `req_host`, `req_view` and `req_gui` are explicitly outside this scope.
 
-**Dependency direction:** `req_cli` → `req_engine` → `req_lib`. `req_mcp` → `req_engine` → `req_lib`. `req_cli` → `req_host` → `req_engine`. No reverse dependencies.
+**Dependency direction:** `req_cli` → `req_engine` → `req_lib`. `req_mcp` → `req_engine` → `req_lib`. `req_cli` → `req_host` → `req_engine`. `req_gui` → `req_view` → `req_engine` (and `req_cli`, `req_mcp` → `req_view`). No reverse dependencies.
 
 ### Design Patterns
 

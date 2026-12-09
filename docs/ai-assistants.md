@@ -17,14 +17,28 @@ Context Protocol (stdio transport). Configure it in `.mcp.json`:
 ```
 
 Available MCP tools: `req_init`, `req_scan`, `req_list`, `req_create_requirement`,
-`req_remove`, `req_import`, `req_import_ai`, `req_export`, `req_trace`, `req_impact`,
-`req_coverage`, `req_gaps`, `req_check`, `req_check_provenance`, `req_diff`,
-`req_migrate`, `req_pull`, `req_publish`, `req_collect` and the `req_audit_*` tools
-(`triviality`, `criteria`, `mutation`, `coverage`, `export_context`, `independence`).
+`req_remove`, `req_import`, `req_import_ai`, `req_propose_change`, `req_proposals`,
+`req_export`, `req_trace`, `req_impact`, `req_coverage`, `req_gaps`, `req_check`,
+`req_check_provenance`, `req_diff`, `req_migrate`, `req_pull`, `req_publish`,
+`req_collect` and the `req_audit_*` tools (`triviality`, `criteria`, `mutation`,
+`coverage`, `export_context`, `independence`). `req_list` includes each
+requirement's fulfilment state, `req_gaps` the requirements without tests, and
+`req_check` takes optional `fail_on` rules as `req check --fail-on` does.
 
 AI assistants propose, people decide: via MCP, requirements are created and
 imported as `draft` only, only drafts can be removed, and parent links cannot
 be confirmed (see [Human Decisions and AI Assistants](#human-decisions-and-ai-assistants)).
+
+## Change Proposals
+
+An assistant changes an existing requirement only by proposing:
+`req_propose_change` (target, new title, text, status and/or parents, and a
+rationale) stores `.req/proposals/<ID>-<n>.md`; the requirement itself does
+not change. A person reviews the proposal as a diff — `req proposal show`, or
+the *Review* view of [`req-gui`](gui.md) — and accepts or rejects it.
+Accepting applies the change with all checks of an edit, so it appears in the
+decision report like any other change; a proposal whose requirement changed
+since is *stale* and needs an explicit override.
 
 ## Human Decisions and AI Assistants
 
@@ -37,7 +51,7 @@ downstream bundle, and a change of `.req/config.toml`.
 | Who | Responsibility |
 | --- | --- |
 | **`req check --diff`** | lists every decision of a change in a *Decisions* section (JSON: `decisions`); `req ci` puts it in the job summary (GitHub) or job log (GitLab) of each pull/merge request |
-| **MCP interface** | AI assistants can only propose: `draft` creation and import, removal of drafts, no confirmation |
+| **MCP interface** | AI assistants can only propose: `draft` creation and import, change proposals, removal of drafts; no confirmation, no accepting of proposals |
 | **Git host** | enforces: protected branches, required review, CODEOWNERS (see [Recommended Host Settings](multi-repo.md#recommended-host-settings)) |
 
 ```text

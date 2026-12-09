@@ -5,6 +5,8 @@ directory). It is a client of the engine like the CLI and the MCP server: every
 figure, state and diff comes from the engine, and it stays outside the
 qualified core.
 
+![Dashboard: requirement tree coloured by fulfilment, coverage and gaps](images/gui-dashboard.png)
+
 | View | Content |
 | --- | --- |
 | **Dashboard** | Fulfilment counts, coverage, check summary, gaps |
@@ -17,6 +19,8 @@ by fulfilment: green *fulfilled*, yellow *partial* (e.g. no test, suspect
 link, draft), red *missing*, grey *retired*. *Colours* changes the colours;
 they are stored per user, not in the project.
 
+![Requirement detail: fulfilment with reasons, rendered text](images/gui-detail.png)
+
 ## Decisions
 
 Confirming a link, changing a status, accepting or rejecting a proposal,
@@ -25,6 +29,8 @@ dialog that names what is decided. They change files in the project; commit
 them in a pull request, where `req check --diff` lists them for the reviewer
 (see [AI Assistants](ai-assistants.md#human-decisions-and-ai-assistants)).
 The GUI never commits, pushes or merges.
+
+![Review: suspect links and a change proposal as diffs, decision report](images/gui-review.png)
 
 If a requirement changed on disk while it was being edited, nothing is saved;
 the form reloads with the file's state.

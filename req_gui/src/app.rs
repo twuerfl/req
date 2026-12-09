@@ -402,7 +402,13 @@ impl ReqGuiApp {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("req");
-                ui.label(self.base.display().to_string());
+                // The project folder; the full path on hover.
+                let folder = self.base.file_name().map_or_else(
+                    || self.base.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                ui.label(folder)
+                    .on_hover_text(self.base.display().to_string());
                 ui.separator();
                 ui.selectable_value(&mut self.view, View::Dashboard, "Dashboard");
                 if self.selected.is_some() {

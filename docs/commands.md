@@ -20,6 +20,11 @@
 | `impact <ID>` | Impact analysis — what else is affected by this change |
 | `remove <ID>` | Remove a requirement file and purge its cache entries |
 | `confirm <ID>\|--all` | Re-confirm parent links after a parent changed (clears suspect links) |
+| `approve <ID>` | Approve a `draft` requirement |
+| `proposals` | List the open change proposals (target, origin, stale or not) |
+| `proposal show <P>` | Show a proposal as a diff, coloured like `git diff` |
+| `proposal accept <P> [--force]` | Apply a proposal (`--force`: also if its requirement changed since) and remove it |
+| `proposal reject <P>` | Remove a proposal; the requirement stays unchanged |
 | `pull [ID]` | Pull upstream baselines into `requirements/external/` |
 | `publish` | Write the trace bundle for the level above |
 | `collect [ID]` | Collect downstream trace bundles |
@@ -29,6 +34,8 @@
 | `hooks install\|uninstall` | Manage the Git pre-commit traceability hook |
 | `ci <type>` | Generate CI workflow files (GitHub Actions, GitLab CI, …) |
 | `audit <subcommand>` | AI output integrity auditing (see below) |
+
+The window application `req-gui [DIR]` is described in [gui.md](gui.md).
 
 ### Audit Subcommands
 

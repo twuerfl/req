@@ -170,7 +170,10 @@ fn file_stays_faithful() {
     let original = fs::read_to_string(&path).unwrap();
     let crafted = original
         .replace("tool_version: ", "owner: \"brakes team\"\ntool_version: ")
-        .replace("tool_version: 0.1.0", "tool_version: 0.0.9")
+        .replace(
+            &format!("tool_version: {}", env!("CARGO_PKG_VERSION")),
+            "tool_version: 0.0.9",
+        )
         .replace('\n', "\r\n")
         + "\r\n## Description\r\n\r\nKeep me.\r\n";
     fs::write(&path, &crafted).unwrap();
