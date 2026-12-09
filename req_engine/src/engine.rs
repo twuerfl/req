@@ -616,6 +616,51 @@ impl ReqEngine {
             .ok_or_else(|| Error::RequirementNotFound(new.id.clone()))
     }
 
+    /// Parent `parent` of `child` as it was when their link was last
+    /// confirmed: the newest committed version of the parent's file whose
+    /// content hash equals the hash `child` recorded. `None` without a
+    /// recorded hash, outside Git, or if no such version exists. Read-only
+    /// (LLR-0055).
+    // REQ: LLR-0055
+    pub fn parent_at_confirmation(&self, child: &str, parent: &str) -> Result<Option<Requirement>> {
+        let graph = self.graph()?;
+        let child = self.local_id(child);
+        let Some(recorded) = graph
+            .get_requirement(&child)
+            .and_then(|c| c.parent_hashes.get(parent))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let Some(file) = graph
+            .get_requirement(parent)
+            .and_then(|p| p.source_file.clone())
+        else {
+            return Ok(None);
+        };
+        let rel = normalize_path(&file, &self.base)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(log) = crate::diff::git(&self.base, &["log", "--format=%H", "--", &rel]) else {
+            return Ok(None);
+        };
+        let adapter = self.markdown();
+        for commit in String::from_utf8_lossy(&log).lines() {
+            let Ok(bytes) = crate::diff::git(&self.base, &["show", &format!("{commit}:./{rel}")])
+            else {
+                continue;
+            };
+            let Ok(mut old) = adapter.parse_content(&String::from_utf8_lossy(&bytes), None) else {
+                continue;
+            };
+            if crate::suspect::content_hash(&old) == recorded {
+                old.id = parent.to_string();
+                return Ok(Some(old));
+            }
+        }
+        Ok(None)
+    }
+
     /// Propose a change to an existing local requirement (LLR-0060): checked
     /// like [`Self::update_requirement`], but only written as a proposal in
     /// `.req/proposals/`; the requirement does not change.

@@ -19,6 +19,14 @@ pub enum Command {
     Refresh,
     /// Send the trace of one requirement.
     Trace(String),
+    /// Re-confirm the parent links of a requirement (a decision, LLR-0055).
+    Confirm(String),
+    /// Accept a proposal; `true`: also if stale (LLR-0055, LLR-0060).
+    Accept(String, bool),
+    /// Reject a proposal.
+    Reject(String),
+    /// Compare with a Git reference: decisions and rule violations.
+    Decisions(String),
 }
 
 /// What the worker sends back.
@@ -27,7 +35,36 @@ pub enum Event {
     Snapshot(std::sync::Arc<Snapshot>),
     /// Requirement ID and the engine's trace text (as `req trace` prints it).
     Trace(String, String),
+    /// A confirmation, acceptance or rejection was done.
+    Done(String),
+    /// Decisions and rule violations against a Git reference.
+    Decisions(Box<DecisionReport>),
     Error(String),
+}
+
+/// What `req check --diff <ref>` reports (LLR-0055).
+#[derive(Debug)]
+pub struct DecisionReport {
+    pub reference: String,
+    pub decisions: Vec<req_engine::diff::Decision>,
+    pub violations: Vec<String>,
+    pub errors: usize,
+}
+
+/// A suspect link with the parent as confirmed (if found in Git) and now.
+#[derive(Debug)]
+pub struct SuspectLink {
+    pub child: String,
+    pub parent: String,
+    pub confirmed: Option<Requirement>,
+    pub now: Requirement,
+}
+
+/// An open proposal with its preview (before, after) or why there is none.
+#[derive(Debug)]
+pub struct ProposalItem {
+    pub proposal: req_engine::proposals::Proposal,
+    pub preview: Result<(Requirement, Requirement), String>,
 }
 
 /// The state of the project as the engine reports it after a scan.
@@ -40,6 +77,10 @@ pub struct Snapshot {
     pub issues: Vec<ValidationIssue>,
     /// Fulfilment state per requirement (LLR-0058).
     pub fulfilment: BTreeMap<String, FulfilmentState>,
+    /// Suspect links with the parent's confirmed version (LLR-0055).
+    pub suspect_links: Vec<SuspectLink>,
+    /// Open proposals with their previews (LLR-0055).
+    pub proposals: Vec<ProposalItem>,
     /// Kind prefixes in the project's order (e.g. HLR, LLR, TST).
     pub kinds: Vec<String>,
 }
@@ -115,12 +156,65 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                 replies
             }
             Command::Trace(id) => vec![trace(&engine, id)],
+            Command::Decisions(reference) => vec![decisions(&engine, reference)],
+            action => {
+                let done = match action {
+                    Command::Confirm(id) => engine.confirm(&id).map(|_| format!("{id} confirmed")),
+                    Command::Accept(name, force) => engine
+                        .accept_proposal(&name, force)
+                        .map(|r| format!("{name} accepted: {} updated", r.id)),
+                    Command::Reject(name) => engine
+                        .reject_proposal(&name)
+                        .map(|p| format!("{name} rejected: {} unchanged", p.target)),
+                    _ => unreachable!("handled above"),
+                };
+                let mut out = vec![match done {
+                    Ok(message) => Event::Done(message),
+                    Err(e) => Event::Error(e.to_string()),
+                }];
+                out.push(match snapshot(&engine) {
+                    Ok(s) => Event::Snapshot(std::sync::Arc::new(s)),
+                    Err(e) => Event::Error(e.to_string()),
+                });
+                out
+            }
         };
         for event in reply {
             if !send(event) {
                 return;
             }
         }
+    }
+}
+
+/// The decision report and rule violations against `reference` (LLR-0055).
+// REQ: LLR-0055
+fn decisions(engine: &ReqEngine, reference: String) -> Event {
+    use req_engine::engine::FailOnRule;
+    let report = (|| {
+        engine.scan(None, false)?;
+        let diff = engine.diff_against(&reference)?;
+        let rules = [
+            FailOnRule::Suspect,
+            FailOnRule::Outdated,
+            FailOnRule::ApprovalWithCode,
+        ];
+        let violations = engine.rule_violations(&rules, Some(&diff))?;
+        let errors = engine
+            .validate()?
+            .iter()
+            .filter(|i| i.severity == req_engine::trace::Severity::Error)
+            .count();
+        Ok::<_, req_engine::Error>(DecisionReport {
+            reference: reference.clone(),
+            decisions: diff.decisions,
+            violations,
+            errors,
+        })
+    })();
+    match report {
+        Ok(r) => Event::Decisions(Box::new(r)),
+        Err(e) => Event::Error(e.to_string()),
     }
 }
 
@@ -142,6 +236,15 @@ fn snapshot(engine: &ReqEngine) -> req_engine::Result<Snapshot> {
         without_tests: engine.requirements_without_tests()?,
         issues: engine.validate()?,
         fulfilment: engine.fulfilment()?,
+        suspect_links: suspect_links(engine)?,
+        proposals: engine
+            .proposals()?
+            .into_iter()
+            .map(|p| ProposalItem {
+                preview: engine.proposal_preview(&p.name).map_err(|e| e.to_string()),
+                proposal: p,
+            })
+            .collect(),
         kinds: engine
             .kinds()
             .kinds()
@@ -151,15 +254,44 @@ fn snapshot(engine: &ReqEngine) -> req_engine::Result<Snapshot> {
     })
 }
 
+/// Every suspect link with the parent as confirmed and now (LLR-0055).
+// REQ: LLR-0055
+fn suspect_links(engine: &ReqEngine) -> req_engine::Result<Vec<SuspectLink>> {
+    use req_engine::suspect::{LinkState, link_state};
+    let graph = engine.graph()?;
+    let mut links = Vec::new();
+    for child in engine.gaps()?.suspect {
+        let Some(c) = graph.get_requirement(&child) else {
+            continue;
+        };
+        for parent in c.parents() {
+            let Some(p) = graph.get_requirement(parent) else {
+                continue;
+            };
+            if link_state(c, p) == LinkState::Suspect {
+                links.push(SuspectLink {
+                    child: child.clone(),
+                    parent: parent.to_string(),
+                    confirmed: engine.parent_at_confirmation(&child, parent)?,
+                    now: p.clone(),
+                });
+            }
+        }
+    }
+    Ok(links)
+}
+
 /// Watch the project for changed requirement and source files; the
 /// tool's own files (`.req/`, `.git/`, `target/`) are ignored, or every
 /// scan would trigger the next one.
 // REQ: LLR-0054
 fn watch(base: &Path, commands: Sender<Command>) -> Option<notify::RecommendedWatcher> {
     use notify::{EventKind, RecursiveMode, Watcher};
+    // Proposals (`.req/proposals/`) are watched: an assistant may add one.
     let ignored = |p: &PathBuf| {
-        p.components()
-            .any(|c| matches!(c.as_os_str().to_str(), Some(".req" | ".git" | "target")))
+        !p.starts_with(".req/proposals")
+            && p.components()
+                .any(|c| matches!(c.as_os_str().to_str(), Some(".req" | ".git" | "target")))
     };
     let base_for_filter = base.to_path_buf();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
