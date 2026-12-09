@@ -12,14 +12,23 @@ qualified core.
 | View | Content |
 | --- | --- |
 | **Dashboard** | Fulfilment counts, coverage, check summary, gaps |
-| **Requirement** | Fields, fulfilment with reasons, rendered text, trace; *Edit* |
-| **Review** | Suspect links as a diff of the parent since confirmation, change proposals with diff and rationale, decision report against a Git reference |
+| **Requirement** | Fields, fulfilment with reasons, rendered text, code references (open in the editor), impact, Git history with the diff of each change, trace; *Edit* |
+| **Review** | Suspect links as a diff of the parent since confirmation, change proposals with diff and rationale, decision report against a Git reference; *Confirm all…* |
 | **Repositories** | Pulled upstreams, collected downstreams, coverage across levels, approval findings; *Pull*, *Collect*, *Publish* |
+| **Check** | The validation report of `req check` |
+| **Data** | Import JSON/Markdown (with preview), AI suggestions, export, *Migrate…*, provenance check, CI configuration and pre-commit hook |
+| **Audits** | Triviality, criteria, coverage and mutation reports, independence, audit context export |
 
 The tree on the left nests requirements under their parents and colours them
 by fulfilment: green *fulfilled*, yellow *partial* (e.g. no test, suspect
-link, draft), red *missing*, grey *retired*. *Colours* changes the colours;
-they are stored per user, not in the project.
+link, draft), red *missing*, grey *retired*. Search and filters above it narrow
+the tree; parents of matches stay visible. *Preferences* changes the colours
+and the editor command (e.g. `code -g {file}:{line}`); both are stored per
+user, not in the project.
+
+The history of a requirement only reads Git (`git log --follow`,
+`git show`); uncommitted changes appear on top as *Working copy*. Outside a
+Git repository the detail view shows a note instead.
 
 ![Requirement detail: fulfilment with reasons, rendered text](images/gui-detail.png)
 

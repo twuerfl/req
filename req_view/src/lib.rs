@@ -4,6 +4,7 @@
 //! from what the engine returns and decides nothing. A diff of a requirement
 //! change (LLR-0060) is computed here once, so every client shows the same.
 
+pub mod history;
 pub mod setup;
 
 use req_engine::{ReqEngine, Requirement};
