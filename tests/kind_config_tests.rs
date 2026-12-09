@@ -1,13 +1,13 @@
 //! Integration tests for project-defined requirement kinds (LLR-0039).
 // VERIFIES: TST-0042
 
-use req_engine::adapter::reqif::ReqIfAdapter;
 use req_engine::adapter::{JsonAdapter, RequirementAdapter};
 use req_engine::config::Config;
 use req_engine::{
     CodeRef, Error, KindRole, KindSet, KindSpec, KindSpecRole, ReqEngine, Requirement,
     RequirementStatus, RequirementType,
 };
+use req_reqif::ReqIfAdapter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;

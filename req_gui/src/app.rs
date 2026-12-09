@@ -869,13 +869,12 @@ impl ReqGuiApp {
             });
             ui.horizontal(|ui| {
                 ui.label(format!("Mapping (optional): {}", shown(&form.mapping)));
-                if ui.button("Choose mapping…").clicked() {
-                    if let Some(m) = rfd::FileDialog::new()
+                if ui.button("Choose mapping…").clicked()
+                    && let Some(m) = rfd::FileDialog::new()
                         .add_filter("YAML", &["yaml", "yml"])
                         .pick_file()
-                    {
-                        form.mapping = Some(m);
-                    }
+                {
+                    form.mapping = Some(m);
                 }
                 if form.mapping.is_some() && ui.button("Clear").clicked() {
                     form.mapping = None;
