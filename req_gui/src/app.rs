@@ -3,9 +3,9 @@
 //! trace the engine produced; this module only lays it out.
 
 use crate::colours::{self, Colours};
-use crate::worker::{Command, DecisionReport, Event, Snapshot, Worker};
+use crate::worker::{Command, DecisionReport, Event, Settings, Snapshot, Worker};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use req_engine::{Fulfilment, Requirement};
+use req_engine::{Fulfilment, ReqEngine, Requirement};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ enum View {
     Requirement,
     Review,
     Repositories,
+    Check,
 }
 
 /// A decision waiting for the person's confirmation in a dialog (LLR-0055).
@@ -39,6 +40,16 @@ pub enum Pending {
         file: PathBuf,
         mapping: Option<PathBuf>,
         preview: req_reqif::ImportPreview,
+    },
+    /// Write changed project settings (LLR-0064).
+    SaveSettings {
+        changes: Vec<String>,
+        settings: Settings,
+    },
+    /// Remove a requirement; `draft: false` makes it a decision (LLR-0064).
+    Remove {
+        id: String,
+        draft: bool,
     },
     /// Save an edit that changes the status (LLR-0056).
     SaveStatus {
@@ -107,6 +118,13 @@ pub struct ReqifForm {
     pub mapping: Option<PathBuf>,
 }
 
+/// The fields of a new project (LLR-0064).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewProjectForm {
+    pub dir: Option<PathBuf>,
+    pub project_id: String,
+}
+
 /// The fields of a new requirement (LLR-0056).
 #[derive(Debug, Clone, Default)]
 pub struct NewForm {
@@ -141,6 +159,8 @@ pub struct ReqGuiApp {
     new: Option<NewForm>,
     /// After a conflict: reopen the form from the next snapshot.
     reload_edit: bool,
+    settings: Option<Settings>,
+    new_project: Option<NewProjectForm>,
     #[cfg(feature = "reqif")]
     reqif: Option<ReqifForm>,
 }
@@ -198,6 +218,8 @@ impl ReqGuiApp {
             edit: None,
             new: None,
             reload_edit: false,
+            settings: None,
+            new_project: None,
             #[cfg(feature = "reqif")]
             reqif: None,
         };
@@ -251,6 +273,91 @@ impl ReqGuiApp {
         self.base = Some(dir.clone());
         self.store_last_project(&dir);
         true
+    }
+
+    /// Create a req project in `dir` with an optional project ID, like
+    /// `req init`, and open it; a folder that already is a project is
+    /// refused (LLR-0064).
+    // REQ: LLR-0064
+    pub fn create_project(&mut self, dir: &Path, project_id: &str) -> bool {
+        use req_engine::config::Config;
+        if req_engine::config::is_initialized(dir) {
+            self.error = Some(format!("{} already is a req project", dir.display()));
+            return false;
+        }
+        let created = std::fs::create_dir_all(dir)
+            .map_err(req_engine::Error::from)
+            .and_then(|_| ReqEngine::init(dir, None))
+            .and_then(|_| {
+                let path = Config::config_path(dir);
+                let settings = Settings {
+                    project_id: project_id.to_string(),
+                    ..Settings::of(&Config::load(&path)?)
+                };
+                settings.apply(Config::load(&path)?)?.save(&path)
+            });
+        match created {
+            Ok(()) => {
+                let opened = self.open_project(dir);
+                if opened {
+                    self.info = Some(format!("project created in {}", dir.display()));
+                }
+                opened
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    /// Open the form for a new project.
+    pub fn begin_new_project(&mut self) {
+        self.new_project = Some(NewProjectForm::default());
+    }
+
+    /// The open new-project form.
+    pub fn new_project_mut(&mut self) -> Option<&mut NewProjectForm> {
+        self.new_project.as_mut()
+    }
+
+    /// Open the settings form with the project's current settings.
+    pub fn open_settings(&mut self) {
+        self.settings = self.snapshot.as_ref().map(|s| s.settings.clone());
+    }
+
+    /// The open settings form.
+    pub fn settings_mut(&mut self) -> Option<&mut Settings> {
+        self.settings.as_mut()
+    }
+
+    /// Check the settings form the way the engine loads a configuration;
+    /// a valid change asks in a dialog, an invalid one is refused
+    /// (LLR-0064).
+    // REQ: LLR-0064
+    pub fn save_settings(&mut self) {
+        let (Some(form), Some(base), Some(snapshot)) = (&self.settings, &self.base, &self.snapshot)
+        else {
+            return;
+        };
+        let path = req_engine::config::Config::config_path(base);
+        let checked = req_engine::config::Config::load(&path).and_then(|c| form.apply(c));
+        match checked {
+            Err(e) => self.error = Some(format!("settings not saved: {e}")),
+            Ok(config) => {
+                let new = Settings::of(&config);
+                let changes = snapshot.settings.changes(&new);
+                if changes.is_empty() {
+                    self.info = Some("settings unchanged".to_string());
+                    self.settings = None;
+                } else {
+                    self.pending = Some(Pending::SaveSettings {
+                        changes,
+                        settings: new,
+                    });
+                }
+            }
+        }
     }
 
     /// The open project, if any.
@@ -423,6 +530,11 @@ impl ReqGuiApp {
         self.reqif.as_mut()
     }
 
+    /// Show the check report.
+    pub fn show_check(&mut self) {
+        self.view = View::Check;
+    }
+
     /// Show the multi-repository view.
     pub fn show_repositories(&mut self) {
         self.view = View::Repositories;
@@ -568,6 +680,12 @@ impl ReqGuiApp {
                 if ui.button("Open project…").clicked() {
                     self.choose_project();
                 }
+                if ui.button("New project…").clicked() {
+                    self.begin_new_project();
+                }
+                if self.base.is_some() && ui.button("Settings").clicked() {
+                    self.open_settings();
+                }
                 ui.separator();
                 ui.selectable_value(&mut self.view, View::Dashboard, "Dashboard");
                 if self.selected.is_some() {
@@ -575,6 +693,7 @@ impl ReqGuiApp {
                 }
                 ui.selectable_value(&mut self.view, View::Review, "Review");
                 ui.selectable_value(&mut self.view, View::Repositories, "Repositories");
+                ui.selectable_value(&mut self.view, View::Check, "Check");
                 if ui.button("New requirement").clicked() {
                     self.begin_new();
                 }
@@ -598,6 +717,8 @@ impl ReqGuiApp {
             });
         });
         self.colours_window(ui);
+        self.new_project_window(ui);
+        self.settings_window(ui);
         self.new_window(ui);
         #[cfg(feature = "reqif")]
         self.reqif_window(ui);
@@ -610,10 +731,14 @@ impl ReqGuiApp {
                 if ui.button("Open project…").clicked() {
                     open = true;
                 }
+                if ui.button("New project…").clicked() {
+                    self.new_project = Some(NewProjectForm::default());
+                }
             });
             if open {
                 self.choose_project();
             }
+            self.new_project_window(ui);
             return;
         }
         let Some(snapshot) = self.snapshot.clone() else {
@@ -633,6 +758,7 @@ impl ReqGuiApp {
                 View::Requirement => self.detail(ui, &snapshot),
                 View::Review => self.review(ui, &snapshot),
                 View::Repositories => self.repositories(ui, &snapshot),
+                View::Check => self.check_report(ui, &snapshot),
             });
         });
         self.dialog(ui);
@@ -855,6 +981,15 @@ impl ReqGuiApp {
                     "Import",
                 )
             }
+            Pending::SaveSettings { changes, .. } => (
+                format!("Save these settings changes?\n{}", changes.join("\n")),
+                "Save settings",
+            ),
+            Pending::Remove { id, draft: true } => (format!("Remove the draft {id}?"), "Remove"),
+            Pending::Remove { id, draft: false } => (
+                format!("{id} is not a draft: removing it is a decision. Remove {id}?"),
+                "Remove",
+            ),
             Pending::SaveStatus { id, from, to } => (
                 format!("Change the status of {id} from {from} to {to}?"),
                 "Change status",
@@ -886,19 +1021,31 @@ impl ReqGuiApp {
                 return;
             }
             if yes {
-                self.send(match pending {
+                let command = match pending {
                     Pending::Confirm { child } => Command::Confirm(child),
                     Pending::Accept { name, stale } => Command::Accept(name, stale),
                     Pending::Reject { name } => Command::Reject(name),
                     Pending::Pull { id } => Command::Pull(id),
                     Pending::Collect { id } => Command::Collect(id),
                     Pending::Publish => Command::Publish,
+                    Pending::SaveSettings { settings, .. } => {
+                        self.settings = None;
+                        Command::SaveSettings(Box::new(settings))
+                    }
+                    Pending::Remove { id, .. } => {
+                        if self.selected.as_deref() == Some(id.as_str()) {
+                            self.selected = None;
+                            self.view = View::Dashboard;
+                        }
+                        Command::Remove(id)
+                    }
                     #[cfg(feature = "reqif")]
                     Pending::ReqifImport { file, mapping, .. } => {
                         Command::ReqifImport { file, mapping }
                     }
                     Pending::SaveStatus { .. } => unreachable!("handled above"),
-                });
+                };
+                self.send(command);
             }
         }
     }
@@ -1078,6 +1225,156 @@ impl ReqGuiApp {
         }
     }
 
+    /// Every message of `req check`; a message about a requirement opens
+    /// it (LLR-0064).
+    // REQ: LLR-0064
+    fn check_report(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        use req_engine::trace::Severity;
+        let errors = s
+            .issues
+            .iter()
+            .filter(|i| i.severity == Severity::Error)
+            .count();
+        ui.heading(format!(
+            "Check: {errors} errors, {} warnings",
+            s.issues.len() - errors
+        ));
+        if s.issues.is_empty() {
+            ui.label("All checks passed");
+        }
+        for issue in &s.issues {
+            let (tag, colour) = match issue.severity {
+                Severity::Error => ("ERROR", egui::Color32::from_rgb(0xe5, 0x48, 0x48)),
+                Severity::Warning => ("WARNING", egui::Color32::from_rgb(0xe6, 0xc2, 0x29)),
+                Severity::Info => ("INFO", ui.visuals().text_color()),
+            };
+            let text = egui::RichText::new(format!("[{tag}] {}", issue.message)).color(colour);
+            match &issue.requirement_id {
+                Some(id) if s.requirements.iter().any(|r| &r.id == id) => {
+                    if ui.selectable_label(false, text).clicked() {
+                        self.select(id);
+                    }
+                }
+                _ => {
+                    ui.label(text);
+                }
+            }
+        }
+    }
+
+    /// The window for a new project: folder (native dialog) and project ID.
+    fn new_project_window(&mut self, ui: &mut egui::Ui) {
+        let mut create = false;
+        let mut close = false;
+        let Some(form) = self.new_project.as_mut() else {
+            return;
+        };
+        egui::Window::new("New project").show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                let shown = form
+                    .dir
+                    .as_ref()
+                    .map_or("(none)".to_string(), |d| d.display().to_string());
+                ui.label(format!("Folder: {shown}"));
+                if ui.button("Choose folder…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                {
+                    form.dir = Some(dir);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Project ID (optional, e.g. BMS)");
+                ui.text_edit_singleline(&mut form.project_id);
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(form.dir.is_some(), egui::Button::new("Create project"))
+                    .clicked()
+                {
+                    create = true;
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if create && let Some(form) = self.new_project.clone() {
+            let dir = form.dir.expect("enabled only with a folder");
+            if self.create_project(&dir, &form.project_id) {
+                self.new_project = None;
+            }
+        }
+        if close {
+            self.new_project = None;
+        }
+    }
+
+    /// The settings window (LLR-0064).
+    fn settings_window(&mut self, ui: &mut egui::Ui) {
+        let mut save = false;
+        let mut close = false;
+        let Some(form) = self.settings.as_mut() else {
+            return;
+        };
+        egui::Window::new("Settings").show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Project ID");
+                ui.text_edit_singleline(&mut form.project_id);
+            });
+            ui.label("Source directories (one per line)");
+            let mut dirs = form.source_dirs.join("\n");
+            if ui.text_edit_multiline(&mut dirs).changed() {
+                form.source_dirs = dirs.lines().map(str::to_string).collect();
+            }
+            for (title, list, add) in [
+                (
+                    "Upstreams (ID, source path)",
+                    &mut form.upstreams,
+                    "Add upstream",
+                ),
+                (
+                    "Downstreams (ID, bundle path)",
+                    &mut form.downstreams,
+                    "Add downstream",
+                ),
+            ] {
+                ui.separator();
+                ui.label(title);
+                let mut remove = None;
+                for (i, (id, path)) in list.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(id).desired_width(80.0));
+                        ui.add(egui::TextEdit::singleline(path).desired_width(360.0));
+                        if ui.button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    list.remove(i);
+                }
+                if ui.button(add).clicked() {
+                    list.push((String::new(), String::new()));
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Save settings…").clicked() {
+                    save = true;
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if save {
+            self.save_settings();
+        }
+        if close {
+            self.settings = None;
+        }
+    }
+
     /// The settings window for the colours (LLR-0059).
     fn colours_window(&mut self, ui: &mut egui::Ui) {
         if !self.show_colours {
@@ -1199,6 +1496,12 @@ impl ReqGuiApp {
             ui.heading(format!("{} {}", req.id, req.title));
             if self.can_edit(&id) && ui.button("Edit").clicked() {
                 self.begin_edit(&id);
+            }
+            if self.can_edit(&id) && ui.button("Remove…").clicked() {
+                self.pending = Some(Pending::Remove {
+                    id: id.clone(),
+                    draft: req.status == req_engine::RequirementStatus::Draft,
+                });
             }
         });
         egui::Grid::new("fields").num_columns(2).show(ui, |ui| {

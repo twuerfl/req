@@ -57,6 +57,11 @@ pub enum Command {
         file: PathBuf,
         mapping: Option<PathBuf>,
     },
+    /// Write the project settings and reload the project (a decision,
+    /// LLR-0064).
+    SaveSettings(Box<Settings>),
+    /// Remove a local requirement (LLR-0064).
+    Remove(String),
     /// Create a draft requirement of a kind (prefix) below an optional
     /// parent (LLR-0056).
     Create {
@@ -89,6 +94,119 @@ pub enum Event {
         preview: req_reqif::ImportPreview,
     },
     Error(String),
+}
+
+/// The editable part of `.req/config.toml` (LLR-0064); requirement kinds
+/// stay in the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub project_id: String,
+    pub source_dirs: Vec<String>,
+    /// (ID, source path)
+    pub upstreams: Vec<(String, String)>,
+    /// (ID, bundle path)
+    pub downstreams: Vec<(String, String)>,
+}
+
+impl Settings {
+    /// The settings of `config`.
+    pub fn of(config: &req_engine::config::Config) -> Self {
+        Self {
+            project_id: config.project_id.clone().unwrap_or_default(),
+            source_dirs: config.source_dirs.clone(),
+            upstreams: config
+                .upstream
+                .iter()
+                .map(|u| (u.id.clone(), u.source.clone()))
+                .collect(),
+            downstreams: config
+                .downstream
+                .iter()
+                .map(|d| (d.id.clone(), d.bundle.clone()))
+                .collect(),
+        }
+    }
+
+    /// `config` with these settings, checked the way the engine loads a
+    /// configuration (LLR-0064).
+    // REQ: LLR-0064
+    pub fn apply(
+        &self,
+        mut config: req_engine::config::Config,
+    ) -> req_engine::Result<req_engine::config::Config> {
+        use req_engine::config::{DownstreamSpec, UpstreamSpec};
+        let id = self.project_id.trim();
+        config.project_id = (!id.is_empty()).then(|| id.to_string());
+        config.source_dirs = self
+            .source_dirs
+            .iter()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        config.upstream = self
+            .upstreams
+            .iter()
+            .map(|(id, source)| UpstreamSpec {
+                id: id.trim().to_string(),
+                source: source.trim().to_string(),
+            })
+            .collect();
+        config.downstream = self
+            .downstreams
+            .iter()
+            .map(|(id, bundle)| DownstreamSpec {
+                id: id.trim().to_string(),
+                bundle: bundle.trim().to_string(),
+            })
+            .collect();
+        config.kind_set()?;
+        config.namespace()?;
+        config.upstreams()?;
+        config.downstreams()?;
+        Ok(config)
+    }
+
+    /// What changes from `self` to `new`, one line each.
+    pub fn changes(&self, new: &Settings) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.project_id != new.project_id.trim() {
+            out.push(format!(
+                "project ID: {} → {}",
+                or_none(&self.project_id),
+                or_none(new.project_id.trim())
+            ));
+        }
+        for d in new
+            .source_dirs
+            .iter()
+            .filter(|d| !self.source_dirs.contains(d))
+        {
+            out.push(format!("source directory + {d}"));
+        }
+        for d in self
+            .source_dirs
+            .iter()
+            .filter(|d| !new.source_dirs.contains(d))
+        {
+            out.push(format!("source directory - {d}"));
+        }
+        for (kind, old, new) in [
+            ("upstream", &self.upstreams, &new.upstreams),
+            ("downstream", &self.downstreams, &new.downstreams),
+        ] {
+            for (id, path) in new.iter().filter(|e| !old.contains(e)) {
+                out.push(format!("{kind} + {id} ({path})"));
+            }
+            for (id, path) in old.iter().filter(|e| !new.contains(e)) {
+                out.push(format!("{kind} - {id} ({path})"));
+            }
+        }
+        out
+    }
+}
+
+fn or_none(s: &str) -> &str {
+    if s.is_empty() { "(none)" } else { s }
 }
 
 /// What `req check --diff <ref>` reports (LLR-0055).
@@ -140,6 +258,8 @@ pub struct Snapshot {
     pub deep: Option<req_engine::DeepSummary>,
     /// Approval findings of the committed bundle (LLR-0047).
     pub approval_findings: Vec<String>,
+    /// The editable project settings (LLR-0064).
+    pub settings: Settings,
     /// Kind prefixes in the project's order (e.g. HLR, LLR, TST).
     pub kinds: Vec<String>,
 }
@@ -189,7 +309,7 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
         wake();
         ok
     };
-    let engine = match ReqEngine::open_with_wait(base, 30) {
+    let mut engine = match ReqEngine::open_with_wait(base, 30) {
         Ok(engine) => engine,
         Err(e) => {
             send(Event::Error(format!("cannot open the project: {e}")));
@@ -232,6 +352,25 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                         Err(e) => Event::Error(e.to_string()),
                     },
                 ]
+            }
+            Command::SaveSettings(settings) => {
+                let path = req_engine::config::Config::config_path(base);
+                let written = req_engine::config::Config::load(&path)
+                    .and_then(|c| settings.apply(c))
+                    .and_then(|c| c.save(&path))
+                    .and_then(|_| ReqEngine::open_with_wait(base, 30));
+                let mut out = vec![match written {
+                    Ok(reopened) => {
+                        engine = reopened;
+                        Event::Done("settings saved".to_string())
+                    }
+                    Err(e) => Event::Error(e.to_string()),
+                }];
+                out.push(match snapshot(&engine) {
+                    Ok(s) => Event::Snapshot(std::sync::Arc::new(s)),
+                    Err(e) => Event::Error(e.to_string()),
+                });
+                out
             }
             Command::Save { opened, update } => {
                 let mut out = vec![save(&engine, &opened, &update)];
@@ -290,6 +429,17 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                         req_reqif::export(&engine, &file, mapping.as_deref())
                             .map(|n| format!("exported {n} requirements to {}", file.display()))
                     }
+                    Command::Remove(id) => engine.remove_requirement(&id, false, false).map(|r| {
+                        if r.dependents_warned.is_empty() {
+                            format!("{} removed", r.id)
+                        } else {
+                            format!(
+                                "{} removed; still referenced by {}",
+                                r.id,
+                                r.dependents_warned.join(", ")
+                            )
+                        }
+                    }),
                     Command::Pull(id) => engine.pull(id.as_deref(), false).map(|r| {
                         let ids: Vec<String> = r.iter().map(|p| p.id.clone()).collect();
                         format!("pulled {}", ids.join(", "))
@@ -425,6 +575,7 @@ fn snapshot(engine: &ReqEngine) -> req_engine::Result<Snapshot> {
         downstreams: req_engine::downstream::read_lock(&engine.base)?.downstream,
         deep: engine.deep_summary()?,
         approval_findings: engine.approval_findings()?,
+        settings: Settings::of(&engine.config),
         proposals: engine
             .proposals()?
             .into_iter()
