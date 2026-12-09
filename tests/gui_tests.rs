@@ -265,3 +265,47 @@ fn colours_are_configurable_and_kept() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(files(&base), before, "the project does not change");
 }
+
+/// TC-0058-04 — the project is chosen in the GUI; a folder without `.req/`
+/// is refused; the last project is reopened.
+// VERIFIES: LLR-0054
+#[test]
+fn project_can_be_chosen_and_is_remembered() {
+    let tmp = TempDir::new().unwrap();
+    let base = project(&tmp);
+    let settings = tmp.path().join("settings/colours.json");
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+
+    // No project: a start page with the button.
+    let mut h = Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui_state(
+            |ui, app: &mut ReqGuiApp| app.show(ui),
+            ReqGuiApp::start(None, None, Some(settings.clone())),
+        );
+    h.run_steps(3);
+    h.get_by_label("No req project open");
+    assert!(h.query_all_by_label("Open project…").count() >= 1);
+
+    // A folder without .req/ is refused; a project opens.
+    assert!(!h.state_mut().open_project(&plain));
+    assert!(h.state().error().unwrap().contains("is not a req project"));
+    assert!(h.state_mut().open_project(&base));
+    wait_until(&mut h, |app| app.snapshot().is_some());
+    h.get_by_label_contains("LLR-0002 Release");
+    drop(h);
+
+    // The next start reopens it, also when given a folder that is no project.
+    let again = ReqGuiApp::start(None, None, Some(settings.clone()));
+    assert_eq!(
+        again.project(),
+        Some(fs::canonicalize(&base).unwrap().as_path())
+    );
+    let given = ReqGuiApp::start(Some(&plain), None, Some(settings));
+    assert_eq!(
+        given.project(),
+        Some(fs::canonicalize(&base).unwrap().as_path())
+    );
+    assert!(given.error().unwrap().contains("is not a req project"));
+}
