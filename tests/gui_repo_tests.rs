@@ -139,7 +139,7 @@ fn pull_publish_and_collect() {
     drop(h);
 
     // COMP refines SYS:HLR-0001, implements and tests it, publishes.
-    ReqEngine::open(&comp)
+    ReqEngine::open_with_wait(&comp, 10)
         .unwrap()
         .create_requirement(
             RequirementType::Llr,
@@ -187,7 +187,10 @@ fn pull_publish_and_collect() {
     wait_until(&mut h, |app| {
         app.snapshot().is_some_and(|s| s.deep.is_some())
     });
-    let engine_deep = ReqEngine::open(&sys).unwrap().deep_summary().unwrap();
+    let engine_deep = ReqEngine::open_with_wait(&sys, 10)
+        .unwrap()
+        .deep_summary()
+        .unwrap();
     assert_eq!(h.state().snapshot().unwrap().deep, engine_deep);
     h.get_by_label("Across levels: 1 / 1 covered");
 }
