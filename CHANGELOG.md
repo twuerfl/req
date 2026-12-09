@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `req-gui` imports and exports ReqIF (full variant): *Import ReqIF…* shows
+  the new and changed requirements in a dialog before importing; files are
+  chosen in the native file dialog (on Linux through xdg-desktop-portal).
+- ReqIF lives in the new crate `req_reqif`, outside the qualified core:
+  `req_engine` no longer contains Python bindings. `req import-reqif` and
+  `req export-reqif` behave as before. In the full variant `req-gui`, like
+  `req`, needs the installed Python with `reqif`.
+
 ## 0.2.0 — pre-release (2026-12-09)
 
 ### Graphical interface `req-gui`

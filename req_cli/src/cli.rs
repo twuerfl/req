@@ -1446,6 +1446,7 @@ impl Cli {
     }
 
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0063
     fn cmd_import_reqif(
         &self,
         base: &std::path::Path,
@@ -1453,24 +1454,10 @@ impl Cli {
         mapping: Option<&std::path::Path>,
         provenance: Option<&str>,
     ) -> anyhow::Result<()> {
-        use req_engine::adapter::RequirementAdapter;
-        use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
-
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
-
-        let reqif_mapping = if let Some(mapping_path) = mapping {
-            let content = std::fs::read_to_string(mapping_path)?;
-            serde_yaml::from_str(&content)
-                .map_err(|e| req_engine::Error::Parse(format!("Mapping parse error: {}", e)))?
-        } else {
-            ReqIfMapping::default()
-        };
-
-        let adapter = ReqIfAdapter::with_mapping(reqif_mapping).with_kinds(engine.kinds().clone());
         // Through the engine's import, so the source is recorded and later
         // changes to it are reported as stale (follow-up review B14).
-        let requirements = engine.import_read(adapter.read(input)?, input, provenance)?;
-
+        let requirements = req_reqif::import(&engine, input, mapping, provenance)?;
         println!(
             "{} Imported {} requirements from ReqIF",
             "✓".green(),
@@ -1494,36 +1481,19 @@ impl Cli {
     }
 
     #[cfg(feature = "reqif")]
+    // REQ: LLR-0063
     fn cmd_export_reqif(
         &self,
         base: &std::path::Path,
         output: &std::path::Path,
         mapping: Option<&std::path::Path>,
     ) -> anyhow::Result<()> {
-        use req_engine::adapter::RequirementAdapter;
-        use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
-
         let engine = ReqEngine::open_with_wait(base, self.wait)?;
-
-        let reqif_mapping = if let Some(mapping_path) = mapping {
-            let content = std::fs::read_to_string(mapping_path)?;
-            serde_yaml::from_str(&content)
-                .map_err(|e| req_engine::Error::Parse(format!("Mapping parse error: {}", e)))?
-        } else {
-            ReqIfMapping::default()
-        };
-
-        // Sorted and with aliases, so re-exports reuse the original ReqIF
-        // identifiers and produce stable output.
-        let mut requirements = engine.list_requirements(None)?;
-        engine.qualify_for_export(&mut requirements);
-        let adapter = ReqIfAdapter::with_mapping(reqif_mapping).with_kinds(engine.kinds().clone());
-        adapter.write(&requirements, output)?;
-
+        let count = req_reqif::export(&engine, output, mapping)?;
         println!(
             "{} Exported {} requirements to {}",
             "✓".green(),
-            requirements.len(),
+            count,
             output.display()
         );
         Ok(())

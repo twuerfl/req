@@ -21,6 +21,15 @@ they are stored per user, not in the project.
 
 ![Requirement detail: fulfilment with reasons, rendered text](images/gui-detail.png)
 
+## ReqIF (full variant)
+
+Builds with the `reqif` feature — the `full` release archives — add
+*Import ReqIF…* and *Export ReqIF…*. The ReqIF file and an optional attribute
+mapping (YAML) are chosen in the native file dialog. An import first shows
+which requirements would be new and which would change, and runs only after
+that dialog; an export writes the chosen file. Like `req`, the full `req-gui`
+needs the installed Python with the `reqif` package.
+
 ## Decisions
 
 Confirming a link, changing a status, accepting or rejecting a proposal,
@@ -38,4 +47,5 @@ the form reloads with the file's state.
 ## Requirements
 
 On Linux, `req-gui` needs `libxkbcommon-x11` (under X11) and a Vulkan or
-OpenGL driver at run time.
+OpenGL driver at run time; the file dialog of the full variant uses
+xdg-desktop-portal.

@@ -296,7 +296,7 @@ fn every_parent_kind_is_checked() {
 #[cfg(feature = "reqif")]
 #[test]
 fn reqif_exports_one_relation_per_parent() {
-    use req_engine::adapter::reqif::{ReqIfAdapter, ReqIfMapping};
+    use req_reqif::{ReqIfAdapter, ReqIfMapping};
 
     let reqs = vec![
         req("HLR-0001", RequirementType::Hlr, &[]),

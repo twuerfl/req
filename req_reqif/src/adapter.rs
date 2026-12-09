@@ -13,9 +13,8 @@
 //! `reqif_bridge.py`, which exchanges only plain data (identifier, type name,
 //! attribute map). Mapping to requirement fields stays in this Rust module.
 
-use crate::adapter::RequirementAdapter;
-use crate::{Error, Result};
-use req_lib::{KindSet, Requirement, RequirementStatus, RequirementType};
+use req_engine::adapter::RequirementAdapter;
+use req_engine::{Error, KindSet, Requirement, RequirementStatus, RequirementType, Result};
 use std::collections::HashMap;
 use std::path::Path;
 
