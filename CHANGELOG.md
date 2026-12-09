@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Graphical interface `req-gui`
+- Requirement tree, detail with rendered Markdown and trace, dashboard with
+  coverage and gaps; updates when files change.
+- Fulfilment state per requirement (fulfilled, partial, missing, retired)
+  in configurable colours, always also as text.
+- Review: suspect links as a diff of the parent since confirmation, change
+  proposals with diff, decision report against a Git reference.
+- Editing and creating requirements; status changes, confirmations,
+  accepting/rejecting proposals, pull, collect and publish only after a
+  dialog. The GUI never commits, pushes or merges.
+- Linux needs `libxkbcommon-x11` (X11) and a Vulkan or OpenGL driver at run
+  time.
+- The release archives contain `req-gui` next to `req` and
+  `req-mcp-server`; on Windows it starts without a console window.
+
+### Proposals and approval
+- `req proposals`, `req proposal show|accept|reject`: review change
+  proposals as a diff; `req approve` approves drafts.
+- MCP: `req_propose_change`, `req_proposals`; `req_gaps` lists requirements
+  without tests, `req_check` takes `fail_on` rules, `req_list` returns the
+  fulfilment state.
+
+### Engine and CLI
+- `update_requirement` edits title, text, status and parents in place.
+- `-f json` is honoured or refused, never ignored; reading commands rescan
+  first; `req import` keeps its own `--format`.
+
 ## 0.1.0 — pre-release (2026-12-08)
 
 First published version. It is a pre-release: the file and bundle formats

@@ -23,6 +23,10 @@ The demo is scripted in [`demo/demo.sh`](demo/demo.sh); run it yourself with
   impact analysis, and coverage reporting.
 - **AI-Ready via MCP** — Ships an MCP server (`req-mcp-server`) that exposes all engine
   operations to AI coding assistants (Claude Code, GitHub Copilot, etc.) over stdio.
+  Assistants propose (drafts, change proposals); people decide.
+- **Graphical Interface** — `req-gui` shows the requirement tree with fulfilment colours,
+  reviews suspect links and proposals as diffs, edits requirements and pulls, collects
+  and publishes across repositories — every decision behind a dialog.
 - **AI Output Integrity** — Static triviality detection, LLVM coverage mapping, mutation
   score correlation, acceptance-criterion linkage, and author independence checks catch
   AI-generated implementations that satisfy metrics without real functionality.
@@ -107,6 +111,7 @@ req gaps
 | Upstream baselines, trace bundles, downstream collection, approval evidence | [docs/multi-repo.md](docs/multi-repo.md) |
 | Reviewing requirement changes in CI | [docs/ci-and-review.md](docs/ci-and-review.md) |
 | MCP server, human decisions and AI assistants | [docs/ai-assistants.md](docs/ai-assistants.md) |
+| Graphical interface `req-gui` | [docs/gui.md](docs/gui.md) |
 
 ---
 

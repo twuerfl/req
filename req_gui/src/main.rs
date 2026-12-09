@@ -1,6 +1,10 @@
 //! `req-gui [DIR]` — open the req project in DIR (default: the current
 //! directory) in a window (HLR-0018).
 
+// A window application: no console window on Windows (release builds; debug
+// builds keep it for diagnostics).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use req_gui::ReqGuiApp;
 use std::path::PathBuf;
 
