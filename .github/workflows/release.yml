@@ -52,8 +52,9 @@ jobs:
           if [ "${{ matrix.variant }}" = full ]; then
             cargo build --release -p req-trace --features reqif,req_engine/git
             cargo build --release -p req_mcp --features req_engine/git
+            cargo build --release -p req_gui
           else
-            cargo build --release -p req-trace -p req_mcp
+            cargo build --release -p req-trace -p req_mcp -p req_gui
           fi
 
       - name: package
@@ -63,7 +64,8 @@ jobs:
           [ "${{ matrix.variant }}" = full ] && name="${name}-full"
           mkdir -p "dist/$name"
           ext=""; [ "${{ runner.os }}" = Windows ] && ext=".exe"
-          cp "target/release/req$ext" "target/release/req-mcp-server$ext" "dist/$name/"
+          cp "target/release/req$ext" "target/release/req-mcp-server$ext" \
+             "target/release/req-gui$ext" "dist/$name/"
           cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
           cd dist
           if [ "${{ runner.os }}" = Windows ]; then
