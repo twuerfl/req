@@ -3,7 +3,7 @@
 //! trace the engine produced; this module only lays it out.
 
 use crate::colours::{self, Colours};
-use crate::worker::{Command, DecisionReport, Event, Settings, Snapshot, Worker};
+use crate::worker::{AuditRequest, Command, DecisionReport, Event, Settings, Snapshot, Worker};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use req_engine::{Fulfilment, ReqEngine, Requirement};
 use std::collections::BTreeSet;
@@ -17,6 +17,7 @@ enum View {
     Repositories,
     Check,
     Data,
+    Audits,
 }
 
 /// A decision waiting for the person's confirmation in a dialog (LLR-0055).
@@ -54,6 +55,15 @@ pub enum Pending {
         selected: Vec<usize>,
         titles: Vec<String>,
     },
+    /// Write a CI configuration (`github` or `gitlab`) to `file` (LLR-0067).
+    GenerateCi {
+        kind: String,
+        file: PathBuf,
+    },
+    /// Install the pre-commit hook (LLR-0067).
+    InstallHook,
+    /// Remove the pre-commit hook (LLR-0067).
+    RemoveHook,
     /// Rewrite the listed files with `req migrate` (LLR-0066).
     Migrate {
         files: Vec<PathBuf>,
@@ -212,6 +222,8 @@ pub struct ReqGuiApp {
     suggestions: Option<(PathBuf, Vec<(bool, String)>)>,
     provenance: Option<Vec<String>>,
     export_format: String,
+    /// The last audit: title and JSON (LLR-0067).
+    audit: Option<(String, String)>,
     #[cfg(feature = "reqif")]
     reqif: Option<ReqifForm>,
 }
@@ -278,6 +290,7 @@ impl ReqGuiApp {
             suggestions: None,
             provenance: None,
             export_format: "json".to_string(),
+            audit: None,
             #[cfg(feature = "reqif")]
             reqif: None,
         };
@@ -732,6 +745,45 @@ impl ReqGuiApp {
         self.provenance.as_deref()
     }
 
+    /// Run an audit (LLR-0067).
+    pub fn run_audit(&mut self, request: AuditRequest) {
+        self.send(Command::Audit(request));
+    }
+
+    /// The last audit result: title and JSON.
+    pub fn audit(&self) -> Option<(&str, &str)> {
+        self.audit.as_ref().map(|(t, j)| (t.as_str(), j.as_str()))
+    }
+
+    /// Show the audits view.
+    pub fn show_audits(&mut self) {
+        self.view = View::Audits;
+    }
+
+    /// Ask to write the CI configuration `kind` (`github`, `gitlab`)
+    /// (LLR-0067).
+    pub fn generate_ci(&mut self, kind: &str) {
+        let Some(base) = &self.base else { return };
+        let file = if kind == "gitlab" {
+            base.join("traceability.gitlab-ci.yml")
+        } else {
+            base.join(".github/workflows/traceability.yml")
+        };
+        self.pending = Some(Pending::GenerateCi {
+            kind: kind.to_string(),
+            file,
+        });
+    }
+
+    /// Ask to install (`true`) or remove the pre-commit hook (LLR-0067).
+    pub fn hook(&mut self, install: bool) {
+        self.pending = Some(if install {
+            Pending::InstallHook
+        } else {
+            Pending::RemoveHook
+        });
+    }
+
     /// Show the data view (import, export, maintenance).
     pub fn show_data(&mut self) {
         self.view = View::Data;
@@ -909,6 +961,7 @@ impl ReqGuiApp {
                     }
                 }
                 Event::Provenance(list) => self.provenance = Some(list),
+                Event::Audit { title, json } => self.audit = Some((title, json)),
                 Event::Impact(r) => {
                     if self.selected.as_deref() == Some(r.requirement_id.as_str()) {
                         self.impact = Some(*r);
@@ -987,6 +1040,7 @@ impl ReqGuiApp {
                 ui.selectable_value(&mut self.view, View::Repositories, "Repositories");
                 ui.selectable_value(&mut self.view, View::Check, "Check");
                 ui.selectable_value(&mut self.view, View::Data, "Data");
+                ui.selectable_value(&mut self.view, View::Audits, "Audits");
                 if ui.button("New requirement").clicked() {
                     self.begin_new();
                 }
@@ -1054,6 +1108,7 @@ impl ReqGuiApp {
                 View::Repositories => self.repositories(ui, &snapshot),
                 View::Check => self.check_report(ui, &snapshot),
                 View::Data => self.data_view(ui),
+                View::Audits => self.audits_view(ui),
             });
         });
         self.dialog(ui);
@@ -1310,6 +1365,15 @@ impl ReqGuiApp {
                 format!("Import these suggestions as drafts?\n{}", titles.join("\n")),
                 "Import suggestions",
             ),
+            Pending::GenerateCi { file, .. } => (format!("Write {}?", file.display()), "Write"),
+            Pending::InstallHook => (
+                "Install the pre-commit hook (.git/hooks/pre-commit)?".to_string(),
+                "Install hook",
+            ),
+            Pending::RemoveHook => (
+                "Remove the pre-commit hook (.git/hooks/pre-commit)?".to_string(),
+                "Remove hook",
+            ),
             Pending::Migrate { files } => {
                 let base = self.base.clone().unwrap_or_default();
                 let shown: Vec<String> = files
@@ -1364,6 +1428,13 @@ impl ReqGuiApp {
         }
         if let Some(yes) = decided {
             self.pending = None;
+            if let Some(result) = self.setup_action(&pending, yes) {
+                match result {
+                    Ok(message) => self.info = Some(message),
+                    Err(e) => self.error = Some(e),
+                }
+                return;
+            }
             if let Pending::SaveStatus { .. } = pending {
                 if yes {
                     self.send_save();
@@ -1400,7 +1471,10 @@ impl ReqGuiApp {
                     Pending::ReqifImport { file, mapping, .. } => {
                         Command::ReqifImport { file, mapping }
                     }
-                    Pending::SaveStatus { .. } => unreachable!("handled above"),
+                    Pending::SaveStatus { .. }
+                    | Pending::GenerateCi { .. }
+                    | Pending::InstallHook
+                    | Pending::RemoveHook => unreachable!("handled above"),
                 };
                 self.send(command);
             }
@@ -1804,6 +1878,84 @@ impl ReqGuiApp {
         }
     }
 
+    /// CI configuration and hook (no engine involved): `None` for other
+    /// decisions (LLR-0067).
+    // REQ: LLR-0067
+    fn setup_action(&self, pending: &Pending, yes: bool) -> Option<Result<String, String>> {
+        let base = self.base.as_deref()?;
+        let run = |r: req_engine::Result<()>, done: String| -> Result<String, String> {
+            r.map(|_| done).map_err(|e| e.to_string())
+        };
+        match pending {
+            Pending::GenerateCi { .. } | Pending::InstallHook | Pending::RemoveHook if !yes => {
+                Some(Ok("cancelled".into()))
+            }
+            Pending::GenerateCi { kind, file } => Some(run(
+                req_view::setup::generate_ci_workflow(kind, base),
+                format!("{} written", file.display()),
+            )),
+            Pending::InstallHook => Some(run(
+                req_view::setup::install_hook_in(base, false),
+                "pre-commit hook installed".into(),
+            )),
+            Pending::RemoveHook => Some(run(
+                req_view::setup::uninstall_hook_in(base),
+                "pre-commit hook removed".into(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The audits of AI output (LLR-0067).
+    // REQ: LLR-0067
+    fn audits_view(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Audits");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Triviality").clicked() {
+                self.run_audit(AuditRequest::Triviality);
+            }
+            if let Some(id) = self.selected.clone() {
+                if ui.button(format!("Criteria of {id}")).clicked() {
+                    self.run_audit(AuditRequest::Criteria(id.clone()));
+                }
+                if ui
+                    .button(format!("Export audit context of {id}…"))
+                    .clicked()
+                    && let Some(file) = rfd::FileDialog::new()
+                        .set_file_name(format!("{id}-audit.json"))
+                        .save_file()
+                {
+                    self.run_audit(AuditRequest::ExportContext { id, file });
+                }
+            }
+            if ui.button("Coverage report…").clicked()
+                && let Some(f) = rfd::FileDialog::new()
+                    .add_filter("llvm-cov JSON", &["json"])
+                    .pick_file()
+            {
+                self.run_audit(AuditRequest::Coverage(f));
+            }
+            if ui.button("Mutation report…").clicked()
+                && let Some(f) = rfd::FileDialog::new()
+                    .add_filter("cargo mutants JSON", &["json"])
+                    .pick_file()
+            {
+                self.run_audit(AuditRequest::Mutation(f));
+            }
+            if ui.button("Independence").clicked() {
+                self.run_audit(AuditRequest::Independence);
+            }
+        });
+        if self.selected.is_none() {
+            ui.label("Select a requirement for its criteria and audit context.");
+        }
+        ui.separator();
+        if let Some((title, json)) = &self.audit {
+            ui.strong(title.as_str());
+            ui.label(egui::RichText::new(json.as_str()).monospace());
+        }
+    }
+
     /// Import, AI suggestions, export and maintenance (LLR-0066).
     // REQ: LLR-0066
     fn data_view(&mut self, ui: &mut egui::Ui) {
@@ -1879,6 +2031,22 @@ impl ReqGuiApp {
                 ui.label(l);
             }
         }
+        ui.separator();
+        ui.heading("Setup");
+        ui.horizontal(|ui| {
+            if ui.button("GitHub Actions…").clicked() {
+                self.generate_ci("github");
+            }
+            if ui.button("GitLab CI…").clicked() {
+                self.generate_ci("gitlab");
+            }
+            if ui.button("Install pre-commit hook…").clicked() {
+                self.hook(true);
+            }
+            if ui.button("Remove pre-commit hook…").clicked() {
+                self.hook(false);
+            }
+        });
     }
 
     /// The search field and filters above the tree (LLR-0065).

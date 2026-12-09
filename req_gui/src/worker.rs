@@ -75,6 +75,8 @@ pub enum Command {
     Migrate,
     /// The provenance check.
     Provenance,
+    /// Run an audit of AI output (LLR-0067).
+    Audit(AuditRequest),
     /// Re-confirm every link, like `req confirm --all` (a decision,
     /// LLR-0065).
     ConfirmAll,
@@ -122,6 +124,11 @@ pub enum Event {
     MigratePreview(Vec<PathBuf>),
     /// The provenance violations, one line each (LLR-0066).
     Provenance(Vec<String>),
+    /// An audit result as JSON, like `req -f json audit …` (LLR-0067).
+    Audit {
+        title: String,
+        json: String,
+    },
     /// The engine's impact analysis of a requirement (LLR-0065).
     Impact(Box<req_engine::trace::ImpactResult>),
     /// What importing a ReqIF file would do (LLR-0063).
@@ -132,6 +139,21 @@ pub enum Event {
         preview: req_reqif::ImportPreview,
     },
     Error(String),
+}
+
+/// Which audit to run (LLR-0067).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuditRequest {
+    Triviality,
+    Criteria(String),
+    Coverage(PathBuf),
+    Mutation(PathBuf),
+    Independence,
+    /// Write the audit context of a requirement to a file.
+    ExportContext {
+        id: String,
+        file: PathBuf,
+    },
 }
 
 /// The editable part of `.req/config.toml` (LLR-0064); requirement kinds
@@ -410,6 +432,7 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                     Err(e) => Event::Error(e.to_string()),
                 }]
             }
+            Command::Audit(request) => vec![audit(&engine, request)],
             Command::MigratePreview => vec![match engine.migrate(true) {
                 Ok(r) => Event::MigratePreview(r.migrated),
                 Err(e) => Event::Error(e.to_string()),
@@ -646,6 +669,44 @@ fn save(engine: &ReqEngine, opened: &Requirement, update: &req_engine::Requireme
             opened.id
         )),
         Err(e) => Event::Error(e.to_string()),
+    }
+}
+
+/// Run one audit; results as pretty JSON, like `req -f json audit`
+/// (LLR-0067).
+// REQ: LLR-0067
+fn audit(engine: &ReqEngine, request: AuditRequest) -> Event {
+    fn json<T: serde::Serialize>(title: String, r: req_engine::Result<T>) -> Event {
+        match r.and_then(|v| serde_json::to_string_pretty(&v).map_err(Into::into)) {
+            Ok(json) => Event::Audit { title, json },
+            Err(e) => Event::Error(e.to_string()),
+        }
+    }
+    match request {
+        AuditRequest::Triviality => json("Triviality".into(), engine.audit_triviality(None)),
+        AuditRequest::Criteria(id) => json(format!("Criteria of {id}"), engine.audit_criteria(&id)),
+        AuditRequest::Coverage(f) => json(
+            format!("Coverage from {}", f.display()),
+            engine.audit_coverage(&f),
+        ),
+        AuditRequest::Mutation(f) => json(
+            format!("Mutation from {}", f.display()),
+            engine.audit_mutation(&f),
+        ),
+        AuditRequest::Independence => json("Independence".into(), engine.audit_independence(None)),
+        AuditRequest::ExportContext { id, file } => {
+            match engine
+                .audit_export(&id, None, None)
+                .and_then(|b| serde_json::to_string_pretty(&b).map_err(Into::into))
+                .and_then(|j| std::fs::write(&file, j).map_err(Into::into))
+            {
+                Ok(()) => Event::Done(format!(
+                    "audit context of {id} written to {}",
+                    file.display()
+                )),
+                Err(e) => Event::Error(e.to_string()),
+            }
+        }
     }
 }
 
