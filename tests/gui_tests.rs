@@ -3,8 +3,9 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use req_engine::{ReqEngine, RequirementStatus, RequirementType};
+use req_engine::{Fulfilment, ReqEngine, RequirementStatus, RequirementType};
 use req_gui::ReqGuiApp;
+use req_gui::colours::Colours;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,7 +61,8 @@ fn harness(base: &Path) -> Harness<'static, ReqGuiApp> {
         .with_size([1200.0, 800.0])
         .build_ui_state(
             |ui, app: &mut ReqGuiApp| app.show(ui),
-            ReqGuiApp::new(base, None),
+            // Colours are not stored: tests never touch the user's settings.
+            ReqGuiApp::with_colours_path(base, None, None),
         )
 }
 
@@ -205,4 +207,61 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     }
     out.sort();
     out
+}
+
+/// TC-0063-01 — tree, detail and dashboard show the engine's state as text,
+/// in its colour.
+// VERIFIES: LLR-0059
+#[test]
+fn fulfilment_is_shown_with_text_and_colour() {
+    let tmp = TempDir::new().unwrap();
+    let base = project(&tmp);
+    let mut h = harness(&base);
+    wait_until(&mut h, |app| app.snapshot().is_some());
+    let engine_states = ReqEngine::open(&base).unwrap().fulfilment().unwrap();
+    let s = h.state().snapshot().unwrap();
+    assert_eq!(s.fulfilment, engine_states);
+    assert_eq!(s.fulfilment["LLR-0002"].state, Fulfilment::Missing);
+
+    h.get_by_label_contains("LLR-0002 Release [approved] (suspect) · missing");
+    h.get_by_label_contains("LLR-0001 Ramp [approved] (suspect) · partial");
+    h.get_by_label("partial: 2");
+    h.get_by_label("missing: 1");
+    h.state_mut().select("LLR-0002");
+    wait_until(&mut h, |_| true);
+    h.get_by_label("missing: no code; parent HLR-0001 changed (suspect)");
+    // The colour is the configured one for the state.
+    let c = h.state().colours();
+    assert_eq!(
+        c.of(Fulfilment::Missing),
+        Colours::default().of(Fulfilment::Missing)
+    );
+    assert_ne!(c.of(Fulfilment::Missing), c.of(Fulfilment::Fulfilled));
+}
+
+/// TC-0063-02 — colours are configurable, kept across a restart and can be
+/// reset; the project does not change.
+// VERIFIES: LLR-0059
+#[test]
+fn colours_are_configurable_and_kept() {
+    let tmp = TempDir::new().unwrap();
+    let base = project(&tmp);
+    let settings = tmp.path().join("settings/colours.json");
+    let before = files(&base);
+
+    let mut app = ReqGuiApp::with_colours_path(&base, None, Some(settings.clone()));
+    assert_eq!(app.colours(), Colours::default());
+    app.set_colour(Fulfilment::Partial, [1, 2, 3]);
+    assert_eq!(app.colours().partial, [1, 2, 3]);
+    drop(app);
+
+    let mut again = ReqGuiApp::with_colours_path(&base, None, Some(settings.clone()));
+    assert_eq!(again.colours().partial, [1, 2, 3], "kept after a restart");
+    again.reset_colours();
+    assert_eq!(again.colours(), Colours::default());
+    drop(again);
+    assert_eq!(Colours::load(&settings), Colours::default());
+    assert!(!settings.starts_with(&base));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(files(&base), before, "the project does not change");
 }

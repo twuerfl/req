@@ -3648,6 +3648,8 @@ dependencies = [
  "egui_commonmark",
  "notify",
  "req_engine",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -380,6 +380,7 @@ fn outdated_baselines_and_links() {
 /// TC-0049-04 — coverage across levels with paths and reasons.
 // VERIFIES: LLR-0046
 // VERIFIES: LLR-0053
+// VERIFIES: LLR-0058
 #[test]
 fn coverage_across_levels() {
     let tmp = TempDir::new().unwrap();
@@ -432,6 +433,15 @@ fn coverage_across_levels() {
     assert_eq!(paths("HLR-0003"), ["HLR-0003"]);
     assert_eq!(reason("HLR-0003"), [MissingReason::NotRefined]);
     assert_eq!(reason("HLR-0004"), [MissingReason::NotRefined]);
+    // Fulfilment follows coverage across levels (LLR-0058, TC-0062-04).
+    let f = engine(&sys).fulfilment().unwrap();
+    assert_eq!(f["HLR-0001"].state, req_engine::Fulfilment::Partial);
+    assert_eq!(f["HLR-0001"].reasons, ["not covered across levels"]);
+    assert_eq!(
+        f["HLR-0004"].state,
+        req_engine::Fulfilment::Missing,
+        "retired children do not count"
+    );
 
     // COMP implements LLR-0002: HLR-0001 becomes covered.
     implement(&comp, "LLR-0002", true);
@@ -439,6 +449,13 @@ fn coverage_across_levels() {
     collect(&sys);
     let deep = engine(&sys).deep_coverage().unwrap();
     assert!(deep["HLR-0001"].covered && deep["HLR-0001"].missing.is_empty());
+    let f = engine(&sys).fulfilment().unwrap();
+    assert_eq!(
+        f["HLR-0001"].state,
+        req_engine::Fulfilment::Fulfilled,
+        "{:?}",
+        f["HLR-0001"]
+    );
 
     let summary = engine(&sys).deep_summary().unwrap().unwrap();
     assert_eq!(summary.top_level, 4);

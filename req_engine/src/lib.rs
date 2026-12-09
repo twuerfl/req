@@ -47,7 +47,10 @@ pub mod suspect;
 pub mod trace;
 pub mod upstream;
 
-pub use engine::{DeepSummary, MigrateResult, ReqEngine, RequirementUpdate, ScanResult};
+pub use engine::{
+    DeepSummary, Fulfilment, FulfilmentState, MigrateResult, ReqEngine, RequirementUpdate,
+    ScanResult,
+};
 pub use error::{Error, Result};
 pub use trace::{ImpactResult, OutdatedLink, Severity, TraceGaps, ValidationIssue};
 
