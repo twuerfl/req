@@ -43,9 +43,12 @@ needs the installed Python with the `reqif` package.
 
 ## Decisions
 
-Confirming a link, changing a status, accepting or rejecting a proposal,
-pulling, collecting and publishing are decisions: each runs only after a
-dialog that names what is decided. They change files in the project; commit
+Confirming a link (one or all), changing a status, accepting or rejecting a
+proposal, removing a draft, saving settings, creating a project, importing
+(JSON, Markdown, ReqIF, AI suggestions), migrating, writing a CI
+configuration, installing or removing the pre-commit hook, pulling,
+collecting and publishing are decisions: each runs only after a dialog that
+names what is decided. They change files in the project; commit
 them in a pull request, where `req check --diff` lists them for the reviewer
 (see [AI Assistants](ai-assistants.md#human-decisions-and-ai-assistants)).
 The GUI never commits, pushes or merges.
@@ -58,5 +61,6 @@ the form reloads with the file's state.
 ## Requirements
 
 On Linux, `req-gui` needs `libxkbcommon-x11` (under X11) and a Vulkan or
-OpenGL driver at run time; the file dialog of the full variant uses
-xdg-desktop-portal.
+OpenGL driver at run time; the native file and folder dialogs use
+xdg-desktop-portal. The history in the detail view needs `git` on the
+`PATH`; without it the view shows a note.
