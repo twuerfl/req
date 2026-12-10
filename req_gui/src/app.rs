@@ -2263,6 +2263,9 @@ impl ReqGuiApp {
             .map(|r| (r.affected_requirements.clone(), r.affected_tests.clone()));
         match impact {
             Some((affected, tests)) => {
+                // The requirement itself is not listed; paths relative to
+                // the project.
+                let affected: Vec<String> = affected.into_iter().filter(|a| *a != id).collect();
                 if affected.is_empty() {
                     ui.label("No other requirement is affected");
                 }
@@ -2271,8 +2274,12 @@ impl ReqGuiApp {
                         self.select(&a);
                     }
                 }
+                let base = self.base.clone().unwrap_or_default();
                 for t in tests {
-                    ui.label(format!("test {t}"));
+                    let shown = Path::new(&t)
+                        .strip_prefix(&base)
+                        .map_or(t.clone(), |p| p.display().to_string());
+                    ui.label(format!("test {shown}"));
                 }
             }
             None => {

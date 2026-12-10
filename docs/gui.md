@@ -30,7 +30,7 @@ The history of a requirement only reads Git (`git log --follow`,
 `git show`); uncommitted changes appear on top as *Working copy*. Outside a
 Git repository the detail view shows a note instead.
 
-![Requirement detail: fulfilment with reasons, rendered text](images/gui-detail.png)
+![Requirement detail: fulfilment with reasons, rendered text, impact and the Git history with the uncommitted change as a diff](images/gui-detail.png)
 
 ## ReqIF (full variant)
 
