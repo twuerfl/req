@@ -59,6 +59,8 @@ pub enum Command {
     },
     /// The impact analysis of a requirement (LLR-0065).
     Impact(String),
+    /// The Git history of a requirement (LLR-0068).
+    History(String),
     /// Preview importing a JSON or Markdown file (LLR-0066).
     ImportPreview { file: PathBuf, format: String },
     /// Import a JSON or Markdown file (a decision).
@@ -131,6 +133,11 @@ pub enum Event {
     },
     /// The engine's impact analysis of a requirement (LLR-0065).
     Impact(Box<req_engine::trace::ImpactResult>),
+    /// The Git history of a requirement; `None` without Git (LLR-0068).
+    History {
+        id: String,
+        entries: Option<Vec<req_view::history::HistoryEntry>>,
+    },
     /// What importing a ReqIF file would do (LLR-0063).
     #[cfg(feature = "reqif")]
     ReqifPreview {
@@ -450,6 +457,20 @@ fn run(base: &Path, inbox: &Receiver<Command>, outbox: &Sender<Event>, wake: &dy
                         })
                         .collect(),
                 ),
+                Err(e) => Event::Error(e.to_string()),
+            }],
+            Command::History(id) => vec![match engine.cache().get_requirement(&id) {
+                Ok(Some(req)) => {
+                    let file = req
+                        .source_file
+                        .clone()
+                        .unwrap_or_else(|| engine.requirement_path(&req));
+                    Event::History {
+                        entries: req_view::history::history(&engine, &file),
+                        id,
+                    }
+                }
+                Ok(None) => Event::History { id, entries: None },
                 Err(e) => Event::Error(e.to_string()),
             }],
             Command::Impact(id) => vec![match engine.impact(&id) {

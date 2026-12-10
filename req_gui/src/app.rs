@@ -216,6 +216,10 @@ pub struct ReqGuiApp {
     /// IDs shown in the tree under the current filter; `None`: all.
     visible: Option<BTreeSet<String>>,
     impact: Option<req_engine::trace::ImpactResult>,
+    /// The history of the selected requirement and the open entry
+    /// (LLR-0068).
+    history: Option<(String, Option<Vec<req_view::history::HistoryEntry>>)>,
+    history_open: Option<usize>,
     /// Editor command with `{file}` and `{line}`; empty: system default.
     editor: String,
     /// The loaded AI suggestions: file and (selected, label) (LLR-0066).
@@ -286,6 +290,8 @@ impl ReqGuiApp {
             filter: Filter::default(),
             visible: None,
             impact: None,
+            history: None,
+            history_open: None,
             editor: String::new(),
             suggestions: None,
             provenance: None,
@@ -664,8 +670,11 @@ impl ReqGuiApp {
         self.selected = Some(id.to_string());
         self.view = View::Requirement;
         self.impact = None;
+        self.history = None;
+        self.history_open = None;
         self.send(Command::Trace(id.to_string()));
         self.send(Command::Impact(id.to_string()));
+        self.send(Command::History(id.to_string()));
     }
 
     /// Preview importing `file` (format by extension); the import itself
@@ -844,7 +853,18 @@ impl ReqGuiApp {
         Some(out)
     }
 
-    /// The impact analysis of the selected requirement, once it arrived.
+    /// The history of the selected requirement once it arrived; `None`
+    /// inside without Git (LLR-0068).
+    pub fn history(&self) -> Option<Option<&[req_view::history::HistoryEntry]>> {
+        self.history.as_ref().map(|(_, e)| e.as_deref())
+    }
+
+    /// Open the history entry `index` (its diff is shown).
+    pub fn open_history(&mut self, index: usize) {
+        self.history_open = Some(index);
+    }
+
+    /// The impact analysis of the selected requirement (LLR-0065).
     pub fn impact(&self) -> Option<&req_engine::trace::ImpactResult> {
         self.impact.as_ref()
     }
@@ -964,6 +984,11 @@ impl ReqGuiApp {
                 }
                 Event::Provenance(list) => self.provenance = Some(list),
                 Event::Audit { title, json } => self.audit = Some((title, json)),
+                Event::History { id, entries } => {
+                    if self.selected.as_deref() == Some(id.as_str()) {
+                        self.history = Some((id, entries));
+                    }
+                }
                 Event::Impact(r) => {
                     if self.selected.as_deref() == Some(r.requirement_id.as_str()) {
                         self.impact = Some(*r);
@@ -2255,6 +2280,8 @@ impl ReqGuiApp {
             }
         }
         ui.separator();
+        self.history_section(ui, &id);
+        ui.separator();
         ui.strong("Trace");
         match &self.trace {
             Some((tid, text)) if *tid == id => {
@@ -2264,6 +2291,55 @@ impl ReqGuiApp {
                 ui.label("…");
             }
         }
+    }
+}
+
+impl ReqGuiApp {
+    /// The Git history of the selected requirement; an entry opens its diff
+    /// (LLR-0068).
+    // REQ: LLR-0068
+    fn history_section(&mut self, ui: &mut egui::Ui, id: &str) {
+        ui.strong("History");
+        let Some((hid, entries)) = &self.history else {
+            ui.label("…");
+            return;
+        };
+        if hid != id {
+            ui.label("…");
+            return;
+        }
+        let Some(entries) = entries else {
+            ui.label("No history: not a Git repository or Git is not installed");
+            return;
+        };
+        if entries.is_empty() {
+            ui.label("Not committed yet");
+        }
+        let mut open = self.history_open;
+        for (i, e) in entries.iter().enumerate() {
+            let label = match &e.commit {
+                None => "Working copy".to_string(),
+                Some(c) => format!(
+                    "{} {} {}: {}",
+                    &c[..c.len().min(8)],
+                    e.date,
+                    e.author,
+                    e.subject
+                ),
+            };
+            if ui.selectable_label(open == Some(i), label).clicked() {
+                open = if open == Some(i) { None } else { Some(i) };
+            }
+            if open == Some(i) {
+                ui.indent(("history", i), |ui| {
+                    if e.change.fields.is_empty() && e.change.text.is_empty() {
+                        ui.label("No change to title, status, parents or text");
+                    }
+                    show_diff(ui, &e.change);
+                });
+            }
+        }
+        self.history_open = open;
     }
 }
 
