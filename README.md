@@ -26,7 +26,8 @@ The demo is scripted in [`demo/demo.sh`](demo/demo.sh); run it yourself with
   Assistants propose (drafts, change proposals); people decide.
 - **Graphical Interface** — `req-gui` shows the requirement tree with fulfilment colours,
   reviews suspect links and proposals as diffs, edits requirements and pulls, collects
-  and publishes across repositories — every decision behind a dialog.
+  and publishes across repositories; search, impact, Git history, import/export, audits
+  and CI setup cover what the CLI does — every decision behind a dialog.
 - **AI Output Integrity** — Static triviality detection, LLVM coverage mapping, mutation
   score correlation, acceptance-criterion linkage, and author independence checks catch
   AI-generated implementations that satisfy metrics without real functionality.
@@ -112,8 +113,10 @@ req-gui
 
 `req-gui` shows the requirement tree coloured by fulfilment, reviews suspect
 links and change proposals (for example from an AI assistant) as diffs, edits
-requirements and pulls, collects and publishes across repositories — every
-decision behind a dialog, and nothing committed without you.
+requirements and pulls, collects and publishes across repositories. Search
+and filters, impact analysis, the Git history of each requirement, import and
+export, audits and CI setup bring it level with the CLI — every decision
+behind a dialog, and nothing committed without you.
 
 ![req-gui review: suspect links and an AI change proposal as diffs, with the decision report](docs/images/gui-review.png)
 

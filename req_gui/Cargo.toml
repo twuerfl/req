@@ -1,6 +1,6 @@
 [package]
 name = "req_gui"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 description = "Graphical user interface for req, the git-native requirement traceability tool"
 license = "MIT OR Apache-2.0"
@@ -14,16 +14,16 @@ path = "src/main.rs"
 name = "req_gui"
 
 [dependencies]
-req_engine = { path = "../req_engine", version = "0.2.2" }
+req_engine = { path = "../req_engine", version = "0.3.0" }
 eframe = "0.38"
 egui = "0.38"
 egui_commonmark = "0.27"
 notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-req_view = { path = "../req_view", version = "0.2.2" }
+req_view = { path = "../req_view", version = "0.3.0" }
 # ReqIF import/export (feature `reqif`; needs Python; LLR-0063)
-req_reqif = { path = "../req_reqif", version = "0.2.2", optional = true }
+req_reqif = { path = "../req_reqif", version = "0.3.0", optional = true }
 # Native file and folder dialogs: project folder (LLR-0054), ReqIF files
 rfd = "0.18"
 

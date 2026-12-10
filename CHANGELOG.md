@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0 — pre-release (2026-12-10)
+
+`req-gui` now covers what the CLI does. Every decision still runs only after
+a dialog.
+
+- **Projects and settings:** *New project…* (like `req init`), *Settings*
+  for `.req/config.toml` (namespace, kinds, upstreams, downstreams), the
+  check report as a view, and removing draft requirements.
+- **Navigation:** search and filters by kind, status and fulfilment above
+  the tree; impact analysis in the detail view; *Confirm all…* for suspect
+  links; code references open in the system default application or a
+  configured editor command (*Preferences*, which also holds the colours).
+- **Data:** import JSON and Markdown after a preview of new and changed
+  requirements; AI suggestions with checkboxes, imported as drafts; export
+  as JSON, Markdown or AI context; *Migrate…* and the provenance check.
+- **Audits:** triviality, criteria, coverage and mutation reports,
+  independence, and the audit context of a requirement as a file.
+- **Setup:** GitHub Actions or GitLab CI configuration and the pre-commit
+  hook. The templates moved from `req_cli::hooks` to `req_view::setup`;
+  `req_cli::hooks` re-exports them and `req ci` / `req hooks` write the same
+  files.
+- **History:** the Git history of a requirement in the detail view, renames
+  followed, uncommitted changes as *Working copy*, each change as a diff.
+  Git is only read.
+
 ## 0.2.2 — pre-release (2026-12-09)
 
 - `req-gui`: the project can be chosen in the window. *Open project…*
