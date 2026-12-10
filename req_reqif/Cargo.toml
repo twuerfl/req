@@ -1,13 +1,13 @@
 [package]
 name = "req_reqif"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 description = "ReqIF import and export for req (DOORS, Polarion) — outside the qualified core"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/twuerfl/req"
 
 [dependencies]
-req_engine = { path = "../req_engine", version = "0.2.2" }
+req_engine = { path = "../req_engine", version = "0.3.0" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 chrono = "0.4"

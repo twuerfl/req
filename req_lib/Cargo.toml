@@ -1,6 +1,6 @@
 [package]
 name = "req_lib"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 description = "Domain types of req, the git-native requirement traceability tool (qualified kernel)"
 license = "MIT OR Apache-2.0"

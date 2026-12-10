@@ -120,7 +120,14 @@ fn impact_in_the_detail_view() {
         engine.affected_requirements
     );
     for a in &engine.affected_requirements {
-        h.get_by_label(&format!("affects {a}"));
+        if a == "HLR-0001" {
+            assert!(
+                h.query_by_label("affects HLR-0001").is_none(),
+                "itself is not listed"
+            );
+        } else {
+            h.get_by_label(&format!("affects {a}"));
+        }
     }
 }
 

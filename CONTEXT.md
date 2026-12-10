@@ -117,7 +117,7 @@ req_cli/src/          # NOT qualified — presentation layer only
 ├── main.rs           # Binary entry point (built as `req`)
 ├── cli.rs            # clap CLI definitions
 ├── output.rs         # Terminal output formatting
-├── hooks.rs          # Git hook installation
+├── hooks.rs          # re-exports req_view::setup (hook and CI templates)
 └── …
 
 req_mcp/src/          # NOT qualified — MCP server (LLR-0025)
@@ -130,7 +130,9 @@ req_host/src/         # NOT qualified — Git host adapters (LLR-0047)
 └── lib.rs            # approvals via `gh api` / `glab api`; the only network access
 
 req_view/src/         # NOT qualified — shared presentation (LLR-0060)
-└── lib.rs            # diffs of requirement changes (proposals, suspect links)
+├── lib.rs            # diffs of requirement changes (proposals, suspect links), import preview
+├── setup.rs          # pre-commit hook and CI templates (req hooks, req ci, req-gui)
+└── history.rs        # Git history of a requirement file (read-only git)
 
 req_reqif/src/        # NOT qualified — ReqIF via Python/PyO3 (LLR-0009, LLR-0063)
 ├── lib.rs            # mapping, import preview, import, export
